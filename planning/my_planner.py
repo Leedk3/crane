@@ -54,53 +54,59 @@ def apply_relaxation_rules(state, relaxation_rules, domain, force_include_goal_o
     for rule_name in relaxation_rules:
         rule = relaxation_rules[rule_name]
         pre_compute_relation = {}
-        for lit in state.literals:
-            p_name = lit.predicate.name
-            if p_name in rule["pre_compute"]:
-                if p_name not in pre_compute_relation:
-                    pre_compute_relation[p_name] = {}
-                v0_idx = rule["pre_compute"][p_name][0]
-                v1_idx = rule["pre_compute"][p_name][1]
-                v0, v1 = lit.variables[v0_idx], lit.variables[v1_idx]
-                pre_compute_relation[p_name][v0] = v1
+        try:
+            for lit in state.literals:
+                p_name = lit.predicate.name
+                if p_name in rule["pre_compute"]:
+                    if p_name not in pre_compute_relation:
+                        pre_compute_relation[p_name] = {}
+                    v0_idx = rule["pre_compute"][p_name][0]
+                    v1_idx = rule["pre_compute"][p_name][1]
+                    v0, v1 = lit.variables[v0_idx], lit.variables[v1_idx]
+                    pre_compute_relation[p_name][v0] = v1
+        except (IndexError, KeyError):
+            continue  # skip rules with invalid pre_compute indices
 
         for lit in state.literals:
             p_name = lit.predicate.name
             if p_name in rule["precond"]:
-                v_idx_2_obj = {}
-                for v_idx in rule["precond"][p_name]:
-                    v_idx_2_obj[v_idx] = lit.variables[v_idx]
-                for v_idx in rule["delete_objects"]:
-                    if v_idx_2_obj[v_idx] not in goal_objects:
-                        relaxed_objects.discard(v_idx_2_obj[v_idx])
-                for del_p_name in rule["delete_effects"]:
-                    del_p = domain.predicates[del_p_name]
-                    v_idx_list = rule["delete_effects"][del_p_name]
-                    if len(v_idx_list) == 1:
-                        v_idx = v_idx_list[0]
+                try:
+                    v_idx_2_obj = {}
+                    for v_idx in rule["precond"][p_name]:
+                        v_idx_2_obj[v_idx] = lit.variables[v_idx]
+                    for v_idx in rule["delete_objects"]:
                         if v_idx_2_obj[v_idx] not in goal_objects:
-                            relaxed_literals.discard(Literal(del_p, [v_idx_2_obj[v_idx]]))
-                    elif len(v_idx_list) == 2:
-                        for v_idx in v_idx_list:
-                            if v_idx not in v_idx_2_obj:
-                                v0 = v_idx_2_obj[0]
-                                try:
-                                    v_idx_2_obj[v_idx] = pre_compute_relation[del_p_name][v0]
-                                except:
-                                    continue
-                        try:
-                            candidate_vars = [v_idx_2_obj[v_idx] for v_idx in v_idx_list]
-                            # Do not delete literals that involve goal objects
-                            if not any(v in goal_objects for v in candidate_vars):
-                                relaxed_literals.discard(Literal(del_p, candidate_vars))
-                        except:
-                            continue
-                for add_p_name in rule["add_effects"]:
-                    add_p = domain.predicates[add_p_name]
-                    v_idx_list = rule["add_effects"][add_p_name]
-                    if len(v_idx_list) == 1:
-                        v_idx = v_idx_list[0]
-                        relaxed_literals.add(Literal(add_p, [v_idx_2_obj[v_idx]]))
+                            relaxed_objects.discard(v_idx_2_obj[v_idx])
+                    for del_p_name in rule["delete_effects"]:
+                        del_p = domain.predicates[del_p_name]
+                        v_idx_list = rule["delete_effects"][del_p_name]
+                        if len(v_idx_list) == 1:
+                            v_idx = v_idx_list[0]
+                            if v_idx_2_obj[v_idx] not in goal_objects:
+                                relaxed_literals.discard(Literal(del_p, [v_idx_2_obj[v_idx]]))
+                        elif len(v_idx_list) == 2:
+                            for v_idx in v_idx_list:
+                                if v_idx not in v_idx_2_obj:
+                                    v0 = v_idx_2_obj[0]
+                                    try:
+                                        v_idx_2_obj[v_idx] = pre_compute_relation[del_p_name][v0]
+                                    except (KeyError, IndexError):
+                                        continue
+                            try:
+                                candidate_vars = [v_idx_2_obj[v_idx] for v_idx in v_idx_list]
+                                # Do not delete literals that involve goal objects
+                                if not any(v in goal_objects for v in candidate_vars):
+                                    relaxed_literals.discard(Literal(del_p, candidate_vars))
+                            except (KeyError, IndexError):
+                                continue
+                    for add_p_name in rule["add_effects"]:
+                        add_p = domain.predicates[add_p_name]
+                        v_idx_list = rule["add_effects"][add_p_name]
+                        if len(v_idx_list) == 1:
+                            v_idx = v_idx_list[0]
+                            relaxed_literals.add(Literal(add_p, [v_idx_2_obj[v_idx]]))
+                except (IndexError, KeyError):
+                    continue  # skip this literal application if indices are invalid
     
     # Clean up relaxed_literals, if any literal contains object not in relaxed_objects, remove it
     cleaned_relaxed_literals = set()
@@ -809,3 +815,225 @@ class LLMFlaxPlanner(Planner):
 
         return plan, vis_info
 
+
+class CRANEPlanner(LLMFlaxPlanner):
+    """CRANE: Cooperative Relaxation for Adaptive Neuro-symbolic planning.
+
+    Extends LLMFlaxPlanner for cooperative multi-agent (mazenamo_multi) problems.
+
+    Two structural differences from LLMFlaxPlanner:
+
+    1. ROBOT PINNING — both robots' start positions are added to the initial
+       object set immediately (in addition to their goal positions).  This
+       ensures the planner always knows where the robots begin, since CoopPush
+       actions require precise positional context for r1 and r2.
+
+    2. EXTRA-HEAVY COMPLEMENTARY LOCK — whenever an ExtraHeavyBox object is
+       present in the current object set, both robots are locked in (they can
+       never be relaxed out), because CoopPushTrain and CoopCarrySandwich
+       require both robots by definition.
+
+    All other Flax steps (GNN/LLM guidance, relaxation rules, complementary
+    rules) are inherited unchanged from LLMFlaxPlanner.
+
+    Ablation flags (default True = full CRANE):
+        use_robot_pinning: if False, skip pinning robots' start positions
+        use_extra_heavy_lock: if False, skip locking all robots when ExtraHeavy present
+    """
+
+    def __init__(self, *args, use_robot_pinning=True, use_extra_heavy_lock=True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._use_robot_pinning = use_robot_pinning
+        self._use_extra_heavy_lock = use_extra_heavy_lock
+
+    def __call__(self, domain, state, timeout):
+        act_preds = [domain.predicates[a] for a in list(domain.actions)]
+        act_space = LiteralSpace(
+            act_preds, type_to_parent_types=domain.type_to_parent_types)
+        dom_file  = tempfile.NamedTemporaryFile(delete=False).name
+        prob_file = tempfile.NamedTemporaryFile(delete=False).name
+        domain.write(dom_file)
+        lits = set(state.literals)
+        if not domain.operators_as_actions:
+            lits |= set(act_space.all_ground_literals(state, valid_only=False))
+        PDDLProblemParser.create_pddl_file(
+            prob_file, state.objects, lits, "myproblem",
+            domain.domain_name, state.goal, fast_downward_order=True)
+
+        # ── Initial object set: goal objects + both robots' START positions ──
+        cur_objects = set()
+        if self._force_include_goal_objects:
+            for lit in state.goal.literals:
+                cur_objects |= set(lit.variables)
+
+        # Pin each robot's current (start) position so the planner knows where
+        # to move FROM.  rAt(robot, pos) → add pos.
+        if self._use_robot_pinning:
+            for lit in state.literals:
+                if lit.predicate.name == "rat":
+                    robot, pos = lit.variables[0], lit.variables[1]
+                    if robot in cur_objects:       # robot is a goal object
+                        cur_objects.add(pos)       # lock in its start position
+
+        # ── Extra-heavy lock: if any ExtraHeavyBox in cur_objects, ensure
+        #    both robots are always present (never relaxed out). ─────────────
+        robot_type = None
+        for obj in state.objects:
+            if hasattr(obj, 'var_type') and str(obj.var_type) == 'robot':
+                robot_type = obj.var_type
+                break
+
+        def _lock_robots_if_extra_heavy(obj_set):
+            """If any extra-heavy object is in obj_set, add all robots."""
+            if not self._use_extra_heavy_lock:
+                return obj_set
+            has_extra = any(
+                Literal(domain.predicates["isextraheavy"], [o]) in state.literals
+                for o in obj_set
+                if Literal(domain.predicates["isextraheavy"], [o]) in state.literals
+            )
+            if has_extra:
+                for obj in state.objects:
+                    if hasattr(obj, 'var_type') and str(obj.var_type) == 'robot':
+                        obj_set.add(obj)
+            return obj_set
+
+        cur_objects = _lock_robots_if_extra_heavy(cur_objects)
+
+        # ── Score non-goal objects (same as parent) ────────────────────────
+        object_to_score = {
+            obj: self._guidance.score_object(obj, state)
+            for obj in state.objects if obj not in cur_objects
+        }
+        threshold  = self._gamma
+        start_time = time.time()
+
+        vis_info = {
+            "force_include_goal_objects": cur_objects.copy(),
+            "object_to_score":           object_to_score,
+            "gnn_ignored_objects":       None,
+            "gnn_ignored_objects_threshold_dict": {},
+            "llm_recovery_added":        None,
+            "relx_ignored_objects":      None,
+            "relaxed_plan":              None,
+            "cmpl_ignored_objects":      None,
+        }
+
+        # ── Step 1: GNN/LLM-guided incremental pruning ─────────────────────
+        step1_timed_out = False
+        for _ in range(self._max_iterations):
+            unused_objs = sorted(list(state.objects - cur_objects))
+            new_objs = set()
+            while unused_objs:
+                threshold *= self._gamma
+                new_objs = {o for o in unused_objs
+                            if object_to_score.get(o, 0) > threshold}
+                if new_objs:
+                    break
+            cur_objects |= new_objs
+            cur_objects = _lock_robots_if_extra_heavy(cur_objects)
+
+            cur_lits = {lit for lit in state.literals
+                        if all(v in cur_objects for v in lit.variables)}
+            dummy_state = State(cur_lits, cur_objects, state.goal)
+
+            print("[CoopStep1] Planning with {}/{} objects, threshold={:.3f}...".format(
+                len(cur_objects), len(state.objects), threshold), flush=True)
+            vis_info["gnn_ignored_objects"] = state.objects - cur_objects
+            vis_info["gnn_ignored_objects_threshold_dict"][threshold] = \
+                state.objects - cur_objects
+
+            try:
+                time_elapsed = time.time() - start_time
+                plan = self._planner(domain, dummy_state,
+                                     timeout / 6 - time_elapsed)
+                if not validate_strips_plan(domain_file=dom_file,
+                                            problem_file=prob_file,
+                                            plan=plan):
+                    raise PlanningFailure("Invalid plan")
+                return plan, vis_info
+            except PlanningFailure:
+                if len(cur_objects) == len(state.objects):
+                    break
+                continue
+            except PlanningTimeout:
+                step1_timed_out = True
+                break
+
+        # ── LLM recovery (same budget logic as parent) ──────────────────────
+        RECOVERY_FRACTION = 0.15
+        LLM_CALL_ESTIMATE = 5.0
+        STEP2_MIN         = 5.0
+
+        if step1_timed_out and self._llm_recovery is not None:
+            time_elapsed       = time.time() - start_time
+            time_before_step2  = timeout / 2 - time_elapsed
+            if time_before_step2 >= LLM_CALL_ESTIMATE + 1.0 + STEP2_MIN:
+                recovery_budget = min(
+                    timeout * RECOVERY_FRACTION,
+                    time_before_step2 - LLM_CALL_ESTIMATE - STEP2_MIN
+                )
+                llm_added = self._llm_recovery.suggest_objects(
+                    state, cur_objects, state.objects)
+                if llm_added:
+                    cur_objects |= llm_added
+                    cur_objects = _lock_robots_if_extra_heavy(cur_objects)
+                    vis_info["llm_recovery_added"] = llm_added
+
+                    cur_lits = {lit for lit in state.literals
+                                if all(v in cur_objects for v in lit.variables)}
+                    dummy_state = State(cur_lits, cur_objects, state.goal)
+                    time_elapsed  = time.time() - start_time
+                    actual_budget = min(
+                        recovery_budget,
+                        max(0.0, timeout / 2 - time_elapsed - STEP2_MIN / 2)
+                    )
+                    if actual_budget > 0.2:
+                        try:
+                            plan = self._planner(domain, dummy_state, actual_budget)
+                            if validate_strips_plan(domain_file=dom_file,
+                                                    problem_file=prob_file,
+                                                    plan=plan):
+                                return plan, vis_info
+                        except (PlanningFailure, PlanningTimeout):
+                            pass
+
+        # ── Step 2: Relaxation rules ─────────────────────────────────────────
+        # ExtraHeavy lock: filter out rules that relax ExtraHeavyBox so they
+        # are never removed from the planning problem (cooperative actions need them).
+        if self._use_extra_heavy_lock:
+            safe_relx_rules = {
+                k: v for k, v in self._relaxation_rules.items()
+                if "isextraheavy" not in v.get("precond", {})
+            }
+        else:
+            safe_relx_rules = self._relaxation_rules
+        relaxed_objects, dummy_state = apply_relaxation_rules(
+            state, safe_relx_rules, domain, self._force_include_goal_objects)
+        # Always keep both robots after relaxation
+        relaxed_objects = _lock_robots_if_extra_heavy(relaxed_objects)
+        vis_info["relx_ignored_objects"] = state.objects - relaxed_objects
+        try:
+            time_elapsed  = time.time() - start_time
+            step2_budget  = max(STEP2_MIN, timeout / 2 - time_elapsed)
+            relaxed_plan  = self._planner(domain, dummy_state, step2_budget)
+            vis_info["relaxed_plan"] = relaxed_plan
+        except PlanningTimeout:
+            raise PlanningTimeout("Rule-relaxed problem planning timed out!")
+
+        objects_in_relaxed_plan = {o for act in relaxed_plan for o in act.variables}
+        cur_objects.update(objects_in_relaxed_plan)
+        cur_objects = _lock_robots_if_extra_heavy(cur_objects)
+
+        # ── Step 3: Complementary rules ──────────────────────────────────────
+        new_cur_objects, dummy_state = apply_complementary_rules(
+            state, cur_objects, self._complementary_rules)
+        new_cur_objects = _lock_robots_if_extra_heavy(new_cur_objects)
+        vis_info["cmpl_ignored_objects"] = state.objects - new_cur_objects
+        try:
+            time_elapsed = time.time() - start_time
+            plan = self._planner(domain, dummy_state, timeout - time_elapsed)
+        except PlanningTimeout:
+            raise PlanningTimeout("Planning timed out!")
+
+        return plan, vis_info

@@ -1,0 +1,32 @@
+turnleftwhenleft r1
+moveforwardwhendown r1 p53 p68
+moveforwardwhendown r1 p68 p83
+turnleftwhendown r1
+moveforwardwhenright r1 p83 p84
+turnrightwhenright r1
+moveforwardwhendown r1 p84 p99
+moveforwardwhendown r1 p99 p114
+moveforwardwhendown r1 p114 p129
+coopcarrysandwichwhenup r1 r2 o36 p114 p129 p144 p159
+coopcarrysandwichwhenup r1 r2 o36 p99 p114 p129 p144
+turnrightwhenup r2
+moveforwardwhenright r2 p129 p130
+moveforwardwhenright r2 p130 p131
+turnrightwhenright r2
+moveforwardwhendown r2 p131 p146
+turnleftwhendown r2
+moveforwardwhenright r2 p146 p147
+moveforwardwhenright r2 p147 p148
+turnleftwhendown r1
+moveforwardwhenright r1 p99 p100
+moveforwardwhenright r1 p100 p101
+turnrightwhenright r1
+moveforwardwhendown r1 p101 p116
+moveforwardwhendown r1 p116 p131
+moveforwardwhendown r1 p131 p146
+turnleftwhendown r1
+moveforwardwhenright r1 p146 p147
+turnrightwhenright r1
+pushobstaclewhendown r1 o42 p147 p162 p177
+pickupfromgroundwhendown r1 o42 p162 p177
+moveforwardwhendown r1 p162 p177

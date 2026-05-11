@@ -1,0 +1,62 @@
+{
+  "size": 12,
+  "difficulty": "hard_multi",
+  "num_problems": 12,
+  "timeout": 10,
+  "methods": {
+    "pure": {
+      "success_rate": 0.5833333333333334,
+      "avg_time": 5.919349874768939,
+      "avg_plan_length": 33.142857142857146,
+      "num_solved": 7,
+      "num_failed": 5,
+      "num_invalid": 0,
+      "num_problems": 12
+    },
+    "flax": {
+      "success_rate": 0.5833333333333334,
+      "avg_time": 4.584864480154855,
+      "avg_plan_length": 34.857142857142854,
+      "num_solved": 7,
+      "num_failed": 5,
+      "num_invalid": 0,
+      "num_problems": 12
+    },
+    "crane-no-lock": {
+      "success_rate": 0.5,
+      "avg_time": 3.8772475322087607,
+      "avg_plan_length": 35.0,
+      "num_solved": 6,
+      "num_failed": 6,
+      "num_invalid": 0,
+      "num_problems": 12
+    },
+    "crane-no-pin": {
+      "success_rate": 0.8333333333333334,
+      "avg_time": 6.072320437431335,
+      "avg_plan_length": 32.7,
+      "num_solved": 10,
+      "num_failed": 2,
+      "num_invalid": 0,
+      "num_problems": 12
+    },
+    "llmflax": {
+      "success_rate": 0.8333333333333334,
+      "avg_time": 5.229345679283142,
+      "avg_plan_length": 41.4,
+      "num_solved": 10,
+      "num_failed": 2,
+      "num_invalid": 0,
+      "num_problems": 12
+    },
+    "crane": {
+      "success_rate": 1.0,
+      "avg_time": 6.236472964286804,
+      "avg_plan_length": 38.5,
+      "num_solved": 12,
+      "num_failed": 0,
+      "num_invalid": 0,
+      "num_problems": 12
+    }
+  }
+}

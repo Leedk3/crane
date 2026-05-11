@@ -1,0 +1,30 @@
+moveforwardwhenright r2 p34 p35
+turnrightwhenright r2
+moveforwardwhenup r1 p85 p75
+moveforwardwhendown r2 p35 p45
+turnleftwhendown r2
+moveforwardwhenup r1 p75 p65
+moveforwardwhenright r2 p45 p46
+turnrightwhenup r1
+turnrightwhenright r1
+moveforwardwhendown r1 p65 p75
+pickupfromgroundwhenright r2 o6 p46 p47
+moveforwardwhenright r2 p46 p47
+turnrightwhendown r1
+turnrightwhenleft r1
+turnrightwhenright r2
+moveforwardwhendown r2 p47 p57
+moveforwardwhendown r2 p57 p67
+moveforwardwhendown r2 p67 p77
+turnrightwhendown r2
+moveforwardwhenleft r2 p77 p76
+moveforwardwhenup r1 p75 p65
+moveforwardwhenleft r2 p76 p75
+placeongroundwhenleft r2 o6 p75 p74
+turnrightwhenleft r2
+cooppushtrainwhenup r1 r2 o9 p75 p65 p55 p45
+cooppushtrainwhenup r1 r2 o9 p65 p55 p45 p35
+turnrightwhenup r2
+turnrightwhenright r2
+moveforwardwhendown r2 p55 p65
+moveforwardwhendown r2 p65 p75

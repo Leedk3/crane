@@ -1,13 +1,16 @@
 import os
+import sys
 import time
 import argparse
 import pddlgym
 from pddlgym.structs import LiteralConjunction
 from planning import PlanningTimeout, PlanningFailure, \
-    validate_strips_plan, verify_validate_installed, IncrementalPlanner, ComplementaryPlanner, PureRelaxationPlanner, FlaxPlanner, LLMFlaxPlanner
+    validate_strips_plan, verify_validate_installed, IncrementalPlanner, ComplementaryPlanner, PureRelaxationPlanner, FlaxPlanner, LLMFlaxPlanner, CRANEPlanner
 from guidance.llm_recovery_guidance import LLMRecoveryGuidance
 from guidance import NoSearchGuidance, GNNSearchGuidance, LLMObjectGuidance
 from my_utils.pddl_utils import _create_planner
+
+
 
 
 def _test_planner(planner_type, planner, domain_name, num_problems, timeout):
@@ -101,8 +104,10 @@ def _create_guider(guider_name, planner_name, num_train_problems,
 
 def _run(domain_name, train_planner_name, test_planner_name,
          guider_name, num_seeds, num_train_problems, num_test_problems,
-         planner_type, train_timeout, test_timeout, num_epochs, cmpl_rules, relx_rules):
+         planner_type, train_timeout, test_timeout, num_epochs, cmpl_rules, relx_rules,
+         problem_size=None, problem_tier=None):
     assert verify_validate_installed(), "`validate` installation not found, please follow the README"
+
     print("Starting run:")
     print("\tDomain: {}".format(domain_name))
     print("\tTrain planner: {}".format(train_planner_name))
@@ -113,12 +118,22 @@ def _run(domain_name, train_planner_name, test_planner_name,
         num_seeds, num_train_problems, num_test_problems), flush=True)
     print("\n\n")
 
-    assert planner_type in ["pure", "ploi", "cmpl", "relx", "flax", "llmflax"], "Unknown planner type!"
+    assert planner_type in ["pure", "ploi", "cmpl", "relx", "flax", "llmflax", "crane",
+                             "crane-no-pin", "crane-no-lock"], "Unknown planner type!"
 
     planner = _create_planner(test_planner_name)
-    pddlgym_env_names = {"MazeNamo": "Mazenamo", "DifficultLogistics": "Difficultlogistics", "SokomindPlus": "Sokomindplus"}
+    pddlgym_env_names = {
+        "MazeNamo":          "Mazenamo",
+        "MazeNamoMulti":     "Mazenamomulti",
+        "DifficultLogistics": "Difficultlogistics",
+        "SokomindPlus":      "Sokomindplus",
+    }
     assert domain_name in pddlgym_env_names
-    domain_name = pddlgym_env_names[domain_name]
+    if domain_name == "MazeNamoMulti" and problem_size is not None:
+        tier = args.problem_tier or ""
+        domain_name = f"Mazenamomulti{problem_size}x{problem_size}{tier}"
+    else:
+        domain_name = pddlgym_env_names[domain_name]
     is_strips_domain = True
 
     planning_time_list, success_rate_list, plan_length_list = [], [], []
@@ -160,6 +175,15 @@ def _run(domain_name, train_planner_name, test_planner_name,
                 base_planner=planner, search_guider=guider, seed=seed,
                 complementary_rules=cmpl_rules, relaxation_rules=relx_rules,
                 llm_recovery=llm_recovery)
+        elif planner_type in ["crane", "crane-no-pin", "crane-no-lock"]:
+            llm_recovery = LLMRecoveryGuidance(debug=False)
+            planner_to_test = CRANEPlanner(
+                is_strips_domain=is_strips_domain,
+                base_planner=planner, search_guider=guider, seed=seed,
+                complementary_rules=cmpl_rules, relaxation_rules=relx_rules,
+                llm_recovery=llm_recovery,
+                use_robot_pinning=(planner_type != "crane-no-pin"),
+                use_extra_heavy_lock=(planner_type != "crane-no-lock"))
 
         planning_time, success_rate, plan_length, failure_problem_list = _test_planner(planner_type, planner_to_test, domain_name+"Test",
                       num_problems=num_test_problems, timeout=test_timeout)
@@ -193,10 +217,14 @@ if __name__ == "__main__":
     parser.add_argument("--num_epochs", type=int, default=301)
     parser.add_argument("--cmpl_rules", type=str, default="config/mazenamo_complementary_rules.json")
     parser.add_argument("--relx_rules", type=str, default="config/mazenamo_relaxation_rules.json")
+    parser.add_argument("--problem_size", type=int, default=None,
+                        help="Grid size for MazeNamoMulti (sets up symlink to size-specific problem dir)")
+    parser.add_argument("--problem_tier", type=str, default=None,
+                        help="Tier suffix for MazeNamoMulti (e.g. 'expert' → Mazenamomulti12x12expert)")
     args = parser.parse_args()
 
     _run(args.domain_name, args.train_planner_name,
          args.test_planner_name, args.guider_name, args.num_seeds,
          args.num_train_problems, args.num_test_problems,
          args.planner_type, args.train_timeout, args.test_timeout, args.num_epochs,
-         args.cmpl_rules, args.relx_rules)
+         args.cmpl_rules, args.relx_rules, args.problem_size, args.problem_tier)

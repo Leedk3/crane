@@ -33,9 +33,14 @@ class FD(PDDLPlanner):
         sas_file = tempfile.NamedTemporaryFile(delete=False).name
         self.cur_sas_file = sas_file
         timeout_cmd = "gtimeout" if sys.platform == "darwin" else "timeout"
-        cmd_str = "{} {} {} {} --sas-file {} {} {}".format(
-            timeout_cmd, timeout, self._exec, self._alias_flag,
-            sas_file, dom_file, prob_file)
+        # Strip Isaac Sim's Python environment vars so FD's fast-downward.py
+        # uses the system Python interpreter rather than the bundled one.
+        # PYTHONHOME=/isaac-sim/kit/python causes _sre module magic mismatch.
+        python_exec = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+        env_prefix = "env -u PYTHONHOME -u PYTHONPATH"
+        cmd_str = "{} {} {} {} {} {} --sas-file {} {} {}".format(
+            env_prefix, timeout_cmd, timeout, python_exec, self._exec,
+            self._alias_flag, sas_file, dom_file, prob_file)
         return cmd_str
 
     def _output_to_plan(self, output):
@@ -49,7 +54,9 @@ class FD(PDDLPlanner):
         return fd_plan
 
     def _cleanup(self):
-        cmd_str = "{} --cleanup".format(self._exec)
+        python_exec = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+        cmd_str = "env -u PYTHONHOME -u PYTHONPATH {} {} --cleanup".format(
+            python_exec, self._exec)
         subprocess.getoutput(cmd_str)
         os.remove(self.cur_sas_file)
 

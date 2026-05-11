@@ -36,3 +36,94 @@ for env_name, kwargs in [
     kwargs.update(other_args)
     for is_test in [False, True]:
         register_pddl_env(env_name, is_test, kwargs)
+
+# MazeNamoMulti uses underscore in the domain filename so it's registered directly.
+_pddl_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pddl")
+_multi_kwargs = {
+    'operators_as_actions': True,
+    'dynamic_action_space': True,
+    'raise_error_on_invalid_action': False,
+}
+register(
+    id='PDDLEnvMazenamomulti-v0',
+    entry_point='pddlgym.core:PDDLEnv',
+    kwargs={
+        'domain_file': os.path.join(_pddl_dir, 'mazenamo_multi.pddl'),
+        'problem_dir': os.path.join(_pddl_dir, 'mazenamo_multi'),
+        **_multi_kwargs,
+    },
+)
+register(
+    id='PDDLEnvMazenamomultiTest-v0',
+    entry_point='pddlgym.core:PDDLEnv',
+    kwargs={
+        'domain_file': os.path.join(_pddl_dir, 'mazenamo_multi.pddl'),
+        'problem_dir': os.path.join(_pddl_dir, 'mazenamo_multi_test'),
+        **_multi_kwargs,
+    },
+)
+# Size-specific registrations
+for _sz in [10, 12, 15]:
+    _tag = f"{_sz}x{_sz}"
+    register(
+        id=f'PDDLEnvMazenamomulti{_tag}-v0',
+        entry_point='pddlgym.core:PDDLEnv',
+        kwargs={
+            'domain_file': os.path.join(_pddl_dir, 'mazenamo_multi.pddl'),
+            'problem_dir': os.path.join(_pddl_dir, f'mazenamo_multi_{_tag}'),
+            **_multi_kwargs,
+        },
+    )
+    register(
+        id=f'PDDLEnvMazenamomulti{_tag}Test-v0',
+        entry_point='pddlgym.core:PDDLEnv',
+        kwargs={
+            'domain_file': os.path.join(_pddl_dir, 'mazenamo_multi.pddl'),
+            'problem_dir': os.path.join(_pddl_dir, f'mazenamo_multi_{_tag}_test'),
+            **_multi_kwargs,
+        },
+    )
+
+# Expert-tier registrations (high ExtraHeavy density)
+for _sz in [12]:
+    _tag = f"{_sz}x{_sz}expert"
+    register(
+        id=f'PDDLEnvMazenamomulti{_tag}-v0',
+        entry_point='pddlgym.core:PDDLEnv',
+        kwargs={
+            'domain_file': os.path.join(_pddl_dir, 'mazenamo_multi.pddl'),
+            'problem_dir': os.path.join(_pddl_dir, f'mazenamo_multi_{_tag}'),
+            **_multi_kwargs,
+        },
+    )
+    register(
+        id=f'PDDLEnvMazenamomulti{_tag}Test-v0',
+        entry_point='pddlgym.core:PDDLEnv',
+        kwargs={
+            'domain_file': os.path.join(_pddl_dir, 'mazenamo_multi.pddl'),
+            'problem_dir': os.path.join(_pddl_dir, f'mazenamo_multi_{_tag}_test'),
+            **_multi_kwargs,
+        },
+    )
+
+# Expert2-tier registrations (moderate EH density, easier to generate)
+for _sz in [12]:
+    _tag = f"{_sz}x{_sz}expert2"
+    register(
+        id=f'PDDLEnvMazenamomulti{_tag}-v0',
+        entry_point='pddlgym.core:PDDLEnv',
+        kwargs={
+            'domain_file': os.path.join(_pddl_dir, 'mazenamo_multi.pddl'),
+            'problem_dir': os.path.join(_pddl_dir, f'mazenamo_multi_{_tag}'),
+            **_multi_kwargs,
+        },
+    )
+    register(
+        id=f'PDDLEnvMazenamomulti{_tag}Test-v0',
+        entry_point='pddlgym.core:PDDLEnv',
+        kwargs={
+            'domain_file': os.path.join(_pddl_dir, 'mazenamo_multi.pddl'),
+            'problem_dir': os.path.join(_pddl_dir, f'mazenamo_multi_{_tag}_test'),
+            **_multi_kwargs,
+        },
+    )

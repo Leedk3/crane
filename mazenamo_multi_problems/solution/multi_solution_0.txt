@@ -1,0 +1,6 @@
+turnleftwhenleft r2
+pushobstaclewhendown r2 o5 p16 p26 p36
+pushobstaclewhendown r2 o5 p26 p36 p46
+moveforwardwhendown r1 p17 p27
+pushobstaclewhendown r1 o7 p27 p37 p47
+pushobstaclewhendown r1 o7 p37 p47 p57

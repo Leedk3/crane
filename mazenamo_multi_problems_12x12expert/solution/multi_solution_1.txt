@@ -1,0 +1,11 @@
+moveforwardwhendown r2 p67 p79
+pickupfromgroundwhendown r2 o39 p79 p91
+moveforwardwhendown r2 p79 p91
+turnrightwhendown r2
+moveforwardwhenleft r2 p91 p90
+moveforwardwhenleft r2 p90 p89
+turnleftwhenup r1
+moveforwardwhenleft r1 p105 p104
+pushobstaclewhenleft r1 o42 p104 p103 p102
+pickupfromgroundwhenleft r1 o42 p103 p102
+moveforwardwhenleft r1 p103 p102

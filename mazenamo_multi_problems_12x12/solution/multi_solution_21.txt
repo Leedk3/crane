@@ -1,0 +1,24 @@
+turnrightwhendown r1
+moveforwardwhenleft r1 p42 p41
+turnrightwhendown r2
+moveforwardwhenleft r1 p41 p40
+turnrightwhenleft r2
+moveforwardwhenup r2 p53 p41
+turnleftwhenup r2
+cooppushtrainwhenleft r1 r2 o7 p41 p40 p39 p38
+cooppushtrainwhenleft r1 r2 o7 p40 p39 p38 p37
+turnleftwhenleft r1
+moveforwardwhendown r1 p38 p50
+moveforwardwhenleft r2 p39 p38
+turnrightwhendown r1
+moveforwardwhenleft r1 p50 p49
+turnrightwhenleft r1
+turnleftwhenleft r2
+moveforwardwhendown r2 p38 p50
+pushobstaclewhendown r2 o9 p50 p62 p74
+turnrightwhendown r2
+moveforwardwhenleft r2 p62 p61
+turnrightwhenup r1
+moveforwardwhenright r1 p49 p50
+turnleftwhenright r1
+moveforwardwhenup r1 p50 p38

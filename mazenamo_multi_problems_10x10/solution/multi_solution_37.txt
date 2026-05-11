@@ -1,0 +1,46 @@
+turnleftwhendown r1
+turnrightwhenright r2
+turnrightwhendown r2
+turnrightwhenright r1
+moveforwardwhendown r1 p52 p62
+turnleftwhendown r1
+turnleftwhenright r1
+pushobstaclewhenleft r2 o11 p54 p53 p52
+pushobstaclewhenup r1 o11 p62 p52 p42
+turnleftwhenleft r2
+turnrightwhenup r1
+turnleftwhendown r2
+moveforwardwhenright r2 p53 p54
+turnrightwhenright r2
+turnrightwhendown r2
+turnrightwhenright r1
+moveforwardwhenleft r2 p54 p53
+moveforwardwhendown r1 p52 p62
+moveforwardwhenleft r2 p53 p52
+turnleftwhenleft r2
+cooppushtrainwhendown r1 r2 o14 p52 p62 p72 p82
+turnrightwhendown r1
+moveforwardwhenleft r1 p72 p71
+moveforwardwhendown r2 p62 p72
+turnrightwhenleft r1
+turnleftwhendown r2
+turnrightwhenup r1
+cooppushtrainwhenright r2 r1 o15 p71 p72 p73 p74
+cooppushtrainwhenright r2 r1 o15 p72 p73 p74 p75
+cooppushtrainwhenright r2 r1 o15 p73 p74 p75 p76
+turnrightwhenright r2
+turnrightwhendown r2
+turnleftwhenright r1
+moveforwardwhenup r1 p74 p64
+moveforwardwhenleft r2 p75 p74
+moveforwardwhenleft r2 p74 p73
+moveforwardwhenleft r2 p73 p72
+moveforwardwhenleft r2 p72 p71
+turnrightwhenup r1
+moveforwardwhenright r1 p64 p65
+moveforwardwhenright r1 p65 p66
+moveforwardwhenright r1 p66 p67
+turnleftwhenright r1
+moveforwardwhenup r1 p67 p57
+turnrightwhenup r1
+moveforwardwhenright r1 p57 p58

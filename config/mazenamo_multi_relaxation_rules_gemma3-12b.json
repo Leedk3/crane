@@ -1,0 +1,65 @@
+{
+    "rule0": {
+        "pre_compute": {
+            "oat": [
+                0,
+                1
+            ]
+        },
+        "precond": {
+            "islight": [
+                0
+            ]
+        },
+        "delete_effects": {
+            "islight": [
+                0
+            ],
+            "ismoveable": [
+                0
+            ],
+            "oat": [
+                0,
+                1
+            ]
+        },
+        "add_effects": {
+            "posempty": [
+                1
+            ]
+        },
+        "delete_objects": [
+            0
+        ]
+    },
+    "rule1": {
+        "pre_compute": {
+            "oat": [
+                0,
+                1
+            ]
+        },
+        "precond": {
+            "isextraheavy": [
+                0
+            ]
+        },
+        "delete_effects": {
+            "isextraheavy": [
+                0
+            ],
+            "oat": [
+                0,
+                1
+            ]
+        },
+        "add_effects": {
+            "posempty": [
+                1
+            ]
+        },
+        "delete_objects": [
+            0
+        ]
+    }
+}

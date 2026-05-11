@@ -11,49 +11,46 @@ Database file #1: refs.bib
 -- IEEEtran.bst version 1.11 (2003/04/02) by Michael Shell.
 -- http://www.ctan.org/tex-archive/macros/latex/contrib/supported/IEEEtran/
 -- See the "IEEEtran_bst_HOWTO.pdf" manual for usage information.
-Warning--empty booktitle in helmert2006fast
-Warning--empty journal in edelkamp2004pddl2
 
 Done.
-You've used 23 entries,
+You've used 19 entries,
             3975 wiz_defined-function locations,
-            916 strings with 11365 characters,
-and the built_in function-call counts, 18327 in all, are:
-= -- 1385
-> -- 491
-< -- 146
-+ -- 286
-- -- 112
-* -- 904
-:= -- 2630
-add.period$ -- 47
-call.type$ -- 23
-change.case$ -- 25
-chr.to.int$ -- 354
-cite$ -- 25
-duplicate$ -- 1315
-empty$ -- 1561
-format.name$ -- 109
-if$ -- 4229
+            895 strings with 10507 characters,
+and the built_in function-call counts, 13825 in all, are:
+= -- 1039
+> -- 373
+< -- 96
++ -- 212
+- -- 88
+* -- 677
+:= -- 2041
+add.period$ -- 39
+call.type$ -- 19
+change.case$ -- 20
+chr.to.int$ -- 228
+cite$ -- 19
+duplicate$ -- 1018
+empty$ -- 1200
+format.name$ -- 87
+if$ -- 3166
 int.to.chr$ -- 0
-int.to.str$ -- 23
-missing$ -- 237
-newline$ -- 89
-num.names$ -- 23
-pop$ -- 579
+int.to.str$ -- 19
+missing$ -- 189
+newline$ -- 77
+num.names$ -- 19
+pop$ -- 468
 preamble$ -- 1
 purify$ -- 0
 quote$ -- 2
-skip$ -- 1409
+skip$ -- 1063
 stack$ -- 0
-substring$ -- 917
-swap$ -- 1043
-text.length$ -- 28
+substring$ -- 601
+swap$ -- 776
+text.length$ -- 20
 text.prefix$ -- 0
 top$ -- 5
 type$ -- 0
-warning$ -- 2
-while$ -- 71
-width$ -- 25
-write$ -- 231
-(There were 2 warnings)
+warning$ -- 0
+while$ -- 51
+width$ -- 21
+write$ -- 191

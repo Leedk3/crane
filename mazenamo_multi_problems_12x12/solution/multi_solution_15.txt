@@ -1,0 +1,25 @@
+turnrightwhenup r2
+turnrightwhendown r1
+moveforwardwhenleft r1 p126 p125
+moveforwardwhenleft r1 p125 p124
+moveforwardwhenleft r1 p124 p123
+turnrightwhenleft r1
+moveforwardwhenup r1 p123 p111
+pushobstaclewhenup r1 o26 p111 p99 p87
+pushobstaclewhenup r1 o26 p99 p87 p75
+turnrightwhenright r2
+pushobstaclewhendown r2 o15 p49 p61 p73
+pushobstaclewhendown r2 o15 p61 p73 p85
+turnleftwhendown r2
+moveforwardwhenright r2 p73 p74
+pushobstaclewhenright r2 o26 p74 p75 p76
+pushobstaclewhenright r2 o26 p75 p76 p77
+moveforwardwhenup r1 p87 p75
+moveforwardwhenup r1 p75 p63
+pushobstaclewhenup r1 o11 p63 p51 p39
+pushobstaclewhenup r1 o11 p51 p39 p27
+pushobstaclewhenup r1 o11 p39 p27 p15
+turnrightwhenup r1
+moveforwardwhenright r1 p27 p28
+turnleftwhenright r1
+moveforwardwhenup r1 p28 p16

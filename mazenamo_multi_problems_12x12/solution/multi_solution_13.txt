@@ -1,0 +1,31 @@
+turnleftwhenup r2
+turnrightwhenup r1
+turnleftwhenleft r2
+moveforwardwhendown r2 p19 p31
+moveforwardwhendown r2 p31 p43
+turnrightwhendown r2
+moveforwardwhenleft r2 p43 p42
+moveforwardwhenleft r2 p42 p41
+turnrightwhenright r1
+moveforwardwhendown r1 p27 p39
+turnleftwhendown r1
+coopcarrysandwichwhenleft r1 r2 o7 p38 p39 p40 p41
+turnrightwhenleft r2
+moveforwardwhenup r2 p40 p28
+turnleftwhenup r2
+moveforwardwhenleft r2 p28 p27
+moveforwardwhenleft r2 p27 p26
+turnrightwhenleft r2
+moveforwardwhenup r2 p26 p14
+turnleftwhenright r1
+moveforwardwhenup r1 p38 p26
+turnrightwhenup r1
+moveforwardwhenright r1 p26 p27
+moveforwardwhenright r1 p27 p28
+turnrightwhenright r1
+moveforwardwhendown r1 p28 p40
+turnleftwhendown r1
+moveforwardwhenright r1 p40 p41
+moveforwardwhenright r1 p41 p42
+turnrightwhenright r1
+moveforwardwhendown r1 p42 p54

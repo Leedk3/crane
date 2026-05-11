@@ -1,272 +1,986 @@
-# LLM-Augmented Flax: Toward Domain-Agnostic Neuro-Symbolic Task Planning
+# CRANE: Cooperative Relaxation for Adaptive Neuro-symbolic planning
 
-**Core goal:** Given only a PDDL domain file, deploy a competent neuro-symbolic planner in seconds — no hand-crafted rules, no training data collection.
-
-The original Flax planner requires three types of domain-specific manual effort per new domain:
-
-1. Hand-crafted relaxation rules (domain expert, hours)
-2. Hand-crafted complementary rules (domain expert, hours)
-3. 200 solved training problems for GNN (planner + compute, hours)
-
-This project replaces all three with LLM calls.
+**Paper 2** in a two-paper research line on LLM-augmented neuro-symbolic task planning.
 
 ---
 
-## Research Roadmap
+## Research Line Overview
 
-```
-Stage 1 [DONE]   LLM auto-generates relaxation & complementary rules
-                 → Eliminates manual rule engineering
-                 → 8 benchmarks evaluated; avg SR gap vs manual: -0.008
+### Paper 1 (Published): LLM-Flax
 
-Stage 2 [IMPL]   LLM guides object recovery after Step 1 failure
-                 → Replaces blind γ=0.9 threshold decay with semantic reasoning
-                 → Code done; experiments running on 12×12 Hard, 15×15 Medium
+> *"LLM-Flax: Generalizable Robotic Task Planning via Neuro-Symbolic Approaches with Large Language Models"*
 
-Stage 3 [IMPL]   LLM scores object importance zero-shot
-                 → Replaces domain-specific GNN training entirely
-                 → Code done; experiments pending
+**Problem**: Deploying Flax on a new domain requires manual rule authoring (relaxation + complementary rules) and 200 solved training problems for the GNN.
 
-Full LLM-Flax    Stage 1 + 2 + 3
-                 → PDDL file in → working planner out, zero manual effort
-```
+**Contribution**: Replace all three sources of manual effort with LLM calls given only a PDDL domain file.
 
-### Ablation Table
-
-| Configuration | SR (avg, 8 tasks) | Training data | Manual rules |
-|---|---|---|---|
-| Flax baseline (manual rules + GNN) | **0.803** | ✓ 200 problems | ✓ |
-| + LLM rules (Stage 1) | 0.795 | ✓ 200 problems | ✗ |
-| + LLM failure recovery (Stage 2) | TBD | ✓ 200 problems | ✗ |
-| Full LLM-Flax (Stage 1+2+3) | TBD | **✗** | ✗ |
-
-> **Key reframing**: the goal is not to match manual performance.
-> It is to enable deployment on a **new domain in seconds**, without any domain-expert involvement.
-> A slight average SR reduction is acceptable if it eliminates hours of manual engineering.
+**Key result**: Average SR 0.945 vs. manual baseline 0.828 (**+0.117**) across 8 benchmarks. Matches or outperforms manual rules on every benchmark.
 
 ---
 
-## Stage 1 (DONE): LLM Rule Generation
+### Paper 2 (This work): CRANE
 
-### What It Replaces
+**Problem**: LLM-Flax, even with its generalizability, cannot directly handle *cooperative* multi-robot planning. Applying it naively to a cooperative domain introduces a new failure mode: the LLM generates an `isextraheavy` relaxation rule that removes ExtraHeavy obstacles from the planning problem. FD then finds a single-robot push plan — which is invalid on the real problem. The planner wastes time on this wrong-plan detour and fails under tight time budgets.
 
-Two hand-crafted JSON files per domain:
+**New challenge**: A new obstacle type `ExtraHeavyBox` *requires two robots to move*. Neither robot alone can solve these problems. If ExtraHeavy is relaxed away, FD returns an invalid plan → expensive recovery → timeout.
 
-- **Relaxation rules** — which objects to remove to simplify the problem, and what effects to update
-- **Complementary rules** — which object pairs must always appear together
+**Contribution**: CRANE identifies **why** LLM-Flax fails on cooperative problems and adds two targeted, principled adaptations:
 
-### Pipeline
+1. **ExtraHeavy (EH) lock** — in Step 2, filters out any relaxation rule whose precondition contains `isextraheavy`. ExtraHeavy obstacles are never removed from the planning problem, so FD always finds valid cooperative plans without any recovery detour.
+2. **Robot pinning** — both robots' start positions are always retained in the pruned object set, giving FD precise spatial context for cooperative action formation.
 
+**Research narrative**:
+
+```text
+LLM-Flax + multi rules   → LLM generates isextraheavy relaxation rule
+                            → ExtraHeavy relaxed away in Step 2
+                            → FD returns single-robot plan (invalid)
+                            → recovery loop exhausts timeout → SR drops
+
+CRANE (EH lock ON)        → isextraheavy rule filtered at Step 2
+                            → FD sees ExtraHeavy from the start
+                            → finds cooperative plan directly, no detour
+                            → SR maintained even under tight timeout
 ```
-PDDL domain file
-      ↓
-[LLM (Qwen2.5-14b via Ollama)]
-      ↓  ← format validation + retry (up to 3×)
-      ↓  ← duplicate removal
-      ↓  ← unknown predicate filtering
-Generated rules (JSON)  →  Flax planner (unchanged)
+
+---
+
+## Preliminaries
+
+> Draft content for `paper/main.tex` — Section: Preliminaries (or Background).
+
+### Task Planning with PDDL
+
+We use the **Planning Domain Definition Language (PDDL)** to formalize robot tasks. A PDDL problem consists of:
+
+- **Domain**: a set of typed objects, predicates (logical facts), and actions with preconditions/effects.
+- **Problem**: an initial state and a goal condition over those predicates.
+- A **plan** is a sequence of grounded actions that transitions the initial state to a state satisfying the goal.
+
+In this work, all domains are STRIPS-style (no numeric fluents), allowing classical planning algorithms.
+
+### Fast Downward (FD)
+
+**Fast Downward** \[Helmert, 2006\] is a domain-independent classical planner that accepts a PDDL domain + problem file and returns a valid action sequence. We use the **LAMA-first** configuration, which applies landmark-based heuristics for satisficing (not necessarily optimal) planning.
+
+Key properties relevant to this work:
+
+| Property | Detail |
+| --- | --- |
+| Input | PDDL domain file + problem file (objects, init, goal) |
+| Output | Ordered action sequence (plan) |
+| Search strategy | LAMA-first: greedy best-first with FF + landmark heuristics |
+| Complexity | Scales with grounded atoms: O(n^arity) where n = num objects |
+| Role in Flax | Receives a *pruned* subproblem; returns plan or failure/timeout |
+
+**Why object pruning matters for FD**: The number of grounded atoms — and thus the search space — grows polynomially with the number of objects. Removing irrelevant objects (Flax's core idea) dramatically reduces the state space that FD must explore. In the cooperative domain with `n` objects of arity-2 predicates, the grounded atom count is O(n²). Keeping 5 objects instead of 20 reduces the search space by ~16×.
+
+### The Flax 3-Step Cascade
+
+Flax \[Du et al., 2026\] and LLM-Flax \[Kim & Lee, 2026\] wrap FD in a three-step cascade:
+
+```text
+Step 1 — Incremental pruning (budget: timeout/6):
+  Start with goal-relevant objects only.
+  Incrementally add objects until FD finds a plan.
+  → Returns pruned object set C* and validated plan (if found).
+
+Step 2 — Relaxation (budget: timeout/6):
+  Apply relaxation rules to remove low-relevance objects from C*.
+  Run FD on the relaxed subproblem.
+  → Returns shorter plan via simplified problem (if found).
+
+Step 3 — Complementary + full FD (budget: remaining timeout):
+  Add complementary-rule objects to C*.
+  Run FD on the expanded set.
+  → Final fallback; highest SR but longest plans.
 ```
+
+LLM-Flax adds an optional **Step 4 (LLM recovery)**: if all three steps fail, query an LLM for object suggestions and retry.
+
+**CRANE extends this cascade** by modifying Step 2: the EH lock filters relaxation rules that would remove cooperative-action-required obstacles, ensuring FD always sees the full cooperative subproblem.
+
+---
+
+## CRANE System Design
+
+### Cooperative Domain: MazeNamo-Multi
+
+Two robots must cooperate to move `ExtraHeavyBox` obstacles that block both goals.
+
+| Action | Formation | Effect |
+| --- | --- | --- |
+| **CoopPushTrain** | r2 → r1 → box (same direction) | All advance 1 step |
+| **CoopCarrySandwich** | r1(facing box) ← box ← r2(facing box) | Assembly slides toward r1 |
+
+PDDL enforcement: `PushObstacle` has `(not (isExtraHeavy ?o))` guard — single robot cannot push ExtraHeavyBox.
+
+### CRANEPlanner: Key Mechanisms
+
+**EH lock** (in `_plan_step2`, `planning/my_planner.py`):
+
+```python
+if self._use_extra_heavy_lock:
+    safe_relx_rules = {k: v for k, v in self._relaxation_rules.items()
+                       if "isextraheavy" not in v.get("precond", {})}
+else:
+    safe_relx_rules = self._relaxation_rules
+relaxed_objects, dummy_state = apply_relaxation_rules(
+    state, safe_relx_rules, domain, self._force_include_goal_objects)
+```
+
+**Robot pinning** (in `_plan_step1`):
+
+```python
+if self._use_robot_pinning:
+    for lit in state.literals:
+        if lit.predicate.name == "rat":
+            robot, pos = lit.variables[0], lit.variables[1]
+            if robot in cur_objects:
+                cur_objects.add(pos)
+```
+
+### Key Design Decisions
+
+- `posEmpty` tracks **both** robot and obstacle positions (unlike single-agent domain)
+- `handempty` is per-robot: `(handempty ?r - robot)`
+- Problems are double-verified: **cooperative solvable** AND **neither robot alone can solve it**
 
 ### Key Files
 
-- `scripts/generate_rules_llm.py` — rule generation with validation & retry
-- `scripts/compare_rules.py` — ablation experiment runner
-- `config/mazenamo_relaxation_rules_qwen2.5-14b.json` — generated output
-- `config/mazenamo_complementary_rules_qwen2.5-14b.json` — generated output
-
-### Results (n=50 unless noted)
-
-| Grid | Difficulty | Manual SR | LLM SR | Δ SR | Manual Time (s) | LLM Time (s) |
-|------|------------|-----------|--------|------|-----------------|--------------|
-| 10×10 | Easy | **1.000** | 0.940 | −0.060 | 0.932 | 0.853 |
-| 10×10 | Medium | **0.960** | 0.900 | −0.060 | 1.997 | 1.925 |
-| 10×10 | Hard | **0.960** | 0.900 | −0.060 | 2.200 | 2.020 |
-| 12×12 | Medium | **0.960** | 0.920 | −0.040 | 1.914 | 1.773 |
-| 12×12 | Hard | **0.680** | 0.500 | −0.180 | 4.594 | 6.967 |
-| 12×12 | Expert (n=30) | 0.000 | **1.000** | **+1.000** | timeout | 1.574 |
-| 15×15 | Medium (n=30) | **0.967** | 0.200 | −0.767 | 9.132 | 6.342 |
-| 15×15 | Hard (n=30) | 0.900 | **1.000** | +0.100 | 11.901 | 1.931 |
-| **Average** | | **0.803** | 0.795 | −0.008 | | |
-
-### Key Findings
-
-- **Non-monotonic pattern**: LLM rules fail on stacking-heavy tasks (Medium) but excel on navigation-heavy tasks (Hard/Expert)
-- **12×12 Expert reversal**: Manual times out 100% (SR 0.000); LLM solves all 30 at 1.57 s
-- **Root cause**: LLM adds `clear:[0]` precondition → cannot remove stacked light boxes → stacking-heavy tasks fail
-- **Richer complementary rules**: LLM generates 3 rules (`oat`+`rat`+`upon`) vs manual's 1, benefiting large navigation problems
-- **Avg gap near zero**: −0.008 across 8 benchmarks when full difficulty spectrum is included
+| File | Description |
+| --- | --- |
+| `pddl_files/domains/mazenamo_multi.pddl` | 40-action cooperative PDDL domain |
+| `src/generate_mazenamo_multi_problems.py` | Problem generator with double verification |
+| `planning/my_planner.py` — `CRANEPlanner` | Cooperative planner (LLMFlaxPlanner + EH lock + robot pinning) |
+| `scripts/generate_rules_llm.py` | LLM rule generation (Stage 1, extended for multi-domain) |
+| `scripts/analyze_cooperative_results.py` | Results analysis: SR, plan length, expected energy |
 
 ---
 
-## Stage 2 (IMPL): LLM-Guided Failure Recovery
+## Two-Level LLM Architecture
 
-### What It Replaces
+CRANE uses LLMs at **two levels of abstraction**:
 
-When Step 1 (GNN pruning) times out, the current pipeline blindly lowers the score threshold:
+```text
+Level 1 — Task Planning (✅ DONE)
+  LLM generates PDDL relaxation / complementary rules
+  → CRANE planner finds cooperative symbolic action sequence
+  → Validated on MazeNamo-Multi grid (SR = 0.917 @ 30s)
 
+Level 2 — Motion Planning (🔧 IN PROGRESS)
+  LLM generates motion primitive sequences per PDDL action
+  → ForkliftController executes move_to / set_fork_height / drive steps
+  → Integrated into MultiRobotController; debugging in Isaac Sim
 ```
-Current:  plan fails → threshold *= 0.9 → include more objects → retry (blind)
-Proposed: plan fails → LLM(state, goal, excluded_objects) → add specific objects → retry
+
+### Level 2: LLM Motion Planner — Implementation (🔧 IN PROGRESS)
+
+For each PDDL action, a prompt is constructed from robot/object/goal positions.
+`gemma3:12b` (via ollama) returns a JSON step list. `ForkliftController` in
+`src/my_utils/isaacsim_utils.py` executes each step frame-by-frame in Isaac Sim.
+
+**LLM output format (JSON):**
+
+```json
+{
+  "steps": [
+    {"type": "move_to",         "x": 2.1, "y": 4.3},
+    {"type": "set_fork_height", "height": 0.0},
+    {"type": "drive_forward",   "distance": 0.8},
+    {"type": "attach_cargo",    "object": "Cardbox_3"},
+    {"type": "set_fork_height", "height": 1.0},
+    {"type": "move_to",         "x": 2.1, "y": 7.0},
+    {"type": "set_fork_height", "height": 0.0},
+    {"type": "detach_cargo",    "object": "Cardbox_3"}
+  ]
+}
 ```
 
-### Implementation
+**Supported PDDL actions → motion sequences:**
 
-- **`guidance/llm_recovery_guidance.py`** — `LLMRecoveryGuidance` class
-  - Input: PDDL state literals, goal, current and excluded object sets
-  - Prompt: goal + current objects + excluded objects + relevant state facts
-  - Output: set of objects to add
-  - Fallback: returns empty set if LLM call fails (pipeline continues to Step 2)
+| PDDL Action | Motion primitives |
+| --- | --- |
+| `move` | Handled by hardcoded `ForkliftController.move()` (LLM adds no value here) |
+| `push` | move_to → drive_forward |
+| `pickup` | cardinal-approach → set_fork_height(0) → drive_forward → attach_cargo → set_fork_height(1) → move_to |
+| `placeonground` / `placeonobstacle` | cardinal-approach → drive_forward → settle → detach_cargo → retreat |
+| `coopp` / `coopp_side` / `coopcarry` | Hardcoded synchronized drive (LLM not used) |
 
-- **`planning/my_planner.py`** — `LLMFlaxPlanner` class
-  - Runs GNN Step 1; on timeout → calls `LLMRecoveryGuidance.suggest_objects()` → replans
-  - If still failing → falls back to standard Step 2 (relaxation rules)
+**Implementation status:**
 
-### Results (final, v3 budget policy)
-
-| Config | 12×12 Hard SR | 15×15 Medium SR |
+| Step | File | Status |
 | --- | --- | --- |
-| Manual | **0.880** | **0.967** |
-| LLM rules | 0.800 | 0.833 |
-| LLM rules + recovery | 0.800 | 0.833 |
+| `LLMMotionPlanner` | `planning/motion_planner.py` | ✅ Done |
+| `ForkliftController` 4-phase primitives | `src/my_utils/isaacsim_utils.py` | ✅ Done |
+| `MultiRobotController` integration | `src/my_utils/isaacsim_utils.py` | ✅ Done |
+| Isaac Sim end-to-end debugging | `src/solve_isaacsim_mazenamo_multi_crane.py` | 🔧 Debugging |
 
-**Key finding: LLM recovery is neutral** — SR is unchanged from the LLM rules baseline.
+### Level 2: ForkliftController — Motion Primitives
 
-The v3 feasibility check correctly identifies that a 30 s timeout leaves only ~10 s before the Step-2 deadline (below the 11 s threshold), so the LLM call is skipped. At 40 s timeout (15×15 Medium) the LLM call proceeds but relaxation already handles these problems reliably.
+`pickup()` and `place()` both follow a **4-phase cardinal approach** pattern to
+ensure forks enter the box axis-aligned (not diagonally), which is required for
+reliable attach/detach in Isaac Sim physics.
 
-Budget policy design history:
-- **v1** (naive): shared budget → SR 0.633 (regression)
-- **v2** (cap without LLM latency): SR 0.02 (catastrophic)
-- **v3** (feasibility check + cap + guarantee): SR 0.800/0.833 (neutral, no regression)
+**`_snap_to_cardinal(diff)`** — module-level helper:  
+Snaps the p1→p2 approach direction to the nearest cardinal direction (N/S/E/W).
+Prevents diagonal fork insertion that causes box position errors.
 
-### Status
+```python
+def _snap_to_cardinal(diff: Gf.Vec3d) -> Gf.Vec3d:
+    dx, dy = float(diff[0]), float(diff[1])
+    if abs(dx) >= abs(dy):
+        return Gf.Vec3d(1.0 if dx >= 0 else -1.0, 0.0, 0.0)
+    return Gf.Vec3d(0.0, 1.0 if dy >= 0 else -1.0, 0.0)
+```
 
-Complete (both 12×12 Hard and 15×15 Medium). v1/v2 design lessons documented in paper appendix.
+**`pickup()` — 4 phases:**
+1. `move(approach_pos)` — navigate to 1.5 m before box on cardinal axis
+2. Lower fork to `H_PLACEONGROUND`, drive straight into box until distance < 0.9 m
+3. `_attach_cargo(o)` at ground level, then lift fork to `H_MOVE`
+4. `move(p1, p1)` — return to start position carrying box
+
+**`place()` — 4 phases:**
+1. `move(approach_pos)` — navigate to 1.5 m before destination on cardinal axis
+2. Drive straight to destination with heading alignment
+3. 30-frame settle (robot velocity = 0) → `_detach_cargo()` — prevents box "throw"
+4. `move(p1, p1)` — retreat to start position
+
+**Body-frame cargo tracking** — cargo follows robot during turns:
+```python
+# At attach: store body-frame offset
+world_offset = box_pos - robot_pos
+self._cargo_body_offset = rotation.GetInverse().TransformDir(world_offset)
+self._cargo_attach_fork = lift_joint.GetTargetPositionAttr().Get()
+
+# Every frame in update_cargo():
+world_xy  = rotation.TransformDir(self._cargo_body_offset)
+fork_delta = current_fork - self._cargo_attach_fork
+new_pos = robot_pos + world_xy + Gf.Vec3d(0, 0, fork_delta)
+```
+
+**Fork-delta Z tracking** — box height follows fork:  
+`fork_delta = current_fork_target - attach_fork_target`; box Z = `ground_z + fork_delta`.
+
+### Level 2: Evaluation Metrics
+
+| Metric | Description |
+| --- | --- |
+| Per-action success rate | pickup / place / push individual success rate |
+| Full plan execution rate | Fraction of plans fully executed in Isaac Sim |
+| Symbolic–Physical gap | PDDL planning SR vs. Isaac Sim execution SR |
 
 ---
 
-## Stage 3 (IMPL): LLM Zero-Shot Object Scoring
+## Quick Status
 
-### What It Replaces
-
-The GNN requires 200 domain-specific solved problems for training. Stage 3 replaces it entirely:
-
-```
-Current:  GNN(trained on 200 domain problems) → score(o) ∈ [0,1]
-Proposed: LLM(PDDL state + goal, zero-shot)  → score(o) ∈ [0,1]
-```
-
-### Implementation
-
-- **`guidance/llm_object_guidance.py`** — `LLMObjectGuidance` class
-  - Drop-in replacement for `GNNSearchGuidance` (same `score_object(obj, state)` API)
-  - `train()` is a no-op — no training data needed
-  - Single LLM call per planning problem (all objects scored at once, then cached)
-  - Prompt: goal + object list + state facts → `{"obj_name": 0.0–1.0, ...}` JSON
-  - Fallback: scores everything 0.5 on failure (threshold decay still works)
-
-### Full LLM-Flax Pipeline
-
-With Stage 1+2+3, the complete system requires only:
-
-```bash
-# 1. Generate rules (once per domain, ~10 s)
-python scripts/generate_rules_llm.py --domain pddl_files/domains/newdomain.pddl
-
-# 2. Run Full LLM-Flax (no training, no manual rules)
-python scripts/compare_rules.py --size 12 --difficulty hard \
-    --num_problems 30 --test_timeout 30 --configs full_llm_flax
-```
-
-### Results
-
-| Config | 12×12 Hard SR | 12×12 Hard Time (s) | 15×15 Hard SR | 15×15 Hard Time (s) |
-|---|---|---|---|---|
-| Manual | 0.880 | 3.97 | 0.900 | 11.90 |
-| LLM rules | 0.800 | 3.22 | **1.000** | 1.93 |
-| **Full LLM-Flax** | **0.720** | **22.2** | **0.200** | **23.1** |
-
-**Key findings:**
-- 12×12 Hard: SR 0.720 with zero training data — feasible, but 5.6× slower
-- 15×15 Hard: SR collapses to 0.200 — scale bottleneck (240+ objects, 80-fact prompt cap)
-
-**Root cause of 15×15 collapse:** GNN trained on 200 problems learns efficient navigation pruning; LLM zero-shot scoring with truncated state context can't replicate this at scale → Step 1 timeout rate spikes → 40s budget insufficient.
-
-### Status
-
-Complete (12×12 Hard, 15×15 Hard). Scale limitation identified: prompt context cap needs to be addressed for large problems.
+| Phase | Description | Status |
+| ----- | ----------- | ------ |
+| 0 | Setup: domain, envs, problem generator, CRANEPlanner | ✅ DONE |
+| 1 | Baselines (Pure FD, PLOI) | ✅ DONE |
+| 2 | Manual rules transfer test | ✅ DONE |
+| 3 | LLM rule generation (gemma3:12b) | ✅ DONE |
+| 4 | LLM-Flax + cooperative rules (failure mode) | ✅ DONE |
+| 5 | CRANE full method | ✅ DONE |
+| 6 | Ablation — standard timeout 120s | ✅ DONE |
+| 7 | Tight-timeout stress test 30s | ✅ DONE |
+| 8 | **Isaac Sim multi-robot scene setup** | ✅ DONE |
+| 9 | **Obstacle difficulty classification experiment** | ✅ DONE (160/160 = 100%) |
+| 10 | **CRANE cooperative execution in Isaac Sim** | 🔧 IN PROGRESS |
+| 11 | **LLM Motion Planning (Level 2)** | 🔧 IN PROGRESS |
+| 12 | **End-to-end physics feasibility study** | 📋 TODO |
 
 ---
 
-## Setup
+## Experiment Plan & Progress
+
+### Run Command Template
 
 ```bash
-# Install Ollama and model
-curl -fsSL https://ollama.com/install.sh | sh
-ollama pull qwen2.5:14b
-pip install openai
+conda run -n crane env PYTHONPATH=$(pwd) python src/main.py \
+    --domain_name MazeNamoMulti --test_planner_name fd-lama-first \
+    --guider_name no-guidance --num_seeds 1 \
+    --num_test_problems <N_TEST> --problem_size <SIZE> \
+    --planner_type <TYPE> --test_timeout <TIMEOUT> \
+    --cmpl_rules <CMPL> --relx_rules <RELX>
+```
 
-# Stage 1: Generate rules for a domain
+| Size | N test | Standard timeout | Tight timeout |
+| --- | --- | --- | --- |
+| 10×10 Medium | 20 | 60s | — |
+| 12×12 Hard | 12 | 120s | 30s |
+
+---
+
+### Phase 0: Setup ✓
+
+- [x] Cooperative PDDL domain (`mazenamo_multi.pddl`) — 40 actions
+- [x] pddlgym environment registration (size-specific: `PDDLEnvMazenamomulti10x10Test-v0`, `PDDLEnvMazenamomulti12x12Test-v0`)
+- [x] Problem generator with double verification + `--min_extra_heavy` parameter
+- [x] `CRANEPlanner` with `use_robot_pinning` / `use_extra_heavy_lock` ablation flags
+- [x] `--problem_size` arg in `src/main.py` → size-specific pddlgym env
+- [x] **10×10 Medium**: 30 train / 20 test, `min_extra_heavy=2`, `seed=42`
+- [x] **12×12 Hard**: 18 train / 12 test, `min_extra_heavy=3`, `seed=42`
+
+---
+
+### Phase 1: Baselines ✓
+
+Goal: Establish oracle (Pure FD) and blind-pruning (PLOI) baselines.
+
+| Method | 10×10 SR | 10×10 Time | 12×12 SR | 12×12 Time | 12×12 Fails |
+| --- | --- | --- | --- | --- | --- |
+| Pure FD | 1.000 | 1.64s | 1.000 | 13.97s | — |
+| PLOI | 0.500 | 2.94s | 0.250 | 43.13s | p0,1,2,4,6,7,8,10,11 |
+
+PLOI fails on 9/12 hard problems — blind object pruning removes robots needed for cooperative actions.
+
+---
+
+### Phase 2: Manual Rules Transfer Test ✓
+
+Goal: Does applying Paper 1's single-agent manual rules to the cooperative domain work?
+
+| Method | 10×10 SR | 10×10 Time | 12×12 SR | 12×12 Time | 12×12 Plan Len | 12×12 Fails |
+| --- | --- | --- | --- | --- | --- | --- |
+| Flax + manual | 1.000 | 6.18s | 1.000 | 30.51s | 53.83 | — |
+| LLM-Flax + manual | 1.000 | 8.37s | 0.917 | 21.77s | 43.73* | p8 |
+
+Single-agent rules never relax `isextraheavy` (only `islight`), so ExtraHeavy is always in the planning problem → FD finds cooperative plans. Flax+manual achieves SR=1.000 at 120s. LLM recovery (Step 4) wastes time budget on p8 (15 ExtraHeavy boxes) → fails.
+
+*Survivorship bias: lower SR → only easier problems solved → shorter conditional average.
+
+---
+
+### Phase 3: LLM Rule Generation for Cooperative Domain ✓
+
+Goal: Auto-generate valid cooperative rules via LLM (gemma3:12b).
+
+```bash
 python scripts/generate_rules_llm.py \
-    --domain pddl_files/domains/mazenamo.pddl \
-    --model qwen2.5:14b
+    --domain pddl_files/domains/mazenamo_multi.pddl \
+    --model gemma3:12b
+```
 
-# Stage 1+2 ablation (manual vs LLM rules vs LLM rules+recovery)
-python scripts/compare_rules.py \
-    --size 12 --difficulty hard --num_problems 50 --test_timeout 30
+- [x] Generated: `config/mazenamo_multi_relaxation_rules_gemma3-12b.json`
+- [x] Generated: `config/mazenamo_multi_complementary_rules_gemma3-12b.json`
+- [x] **Bug fixed**: LLM incorrectly generated binary-format rules for unary predicates (e.g., `handempty`, `clear`, `posempty`). Arity check added to validator in `scripts/generate_rules_llm.py`.
+- [x] Generated relaxation rules include `rule1: isextraheavy → relaxed` — CRANE's EH lock blocks this.
 
-# Full LLM-Flax (Stage 1+2+3): zero training, zero manual rules
-python scripts/compare_rules.py \
-    --size 12 --difficulty hard --num_problems 30 --test_timeout 30 \
-    --configs full_llm_flax
+---
+
+### Phase 4: LLM-Flax + Multi Rules (no CRANE adaptations) ✓
+
+Goal: Show the ExtraHeavy relaxation failure mode when using LLM-generated cooperative rules without CRANE.
+
+| Method | 10×10 SR | 10×10 Time | 12×12 SR | 12×12 Time | 12×12 Plan Len | 12×12 Fails |
+| --- | --- | --- | --- | --- | --- | --- |
+| LLM-Flax + multi rules | 1.000 | 9.67s | 0.917 | 35.52s | 52.91 | p1 |
+
+p1 fails because: `isextraheavy` rule relaxes ExtraHeavy in Step 2 → FD returns invalid single-robot plan → recovery loop runs out of the 120s budget.
+
+---
+
+### Phase 5: CRANE (full method) ✓
+
+Goal: Demonstrate that EH lock + robot pinning recovers SR and shortens plans.
+
+Key implementation: EH lock **filters out `isextraheavy` relaxation rules** in Step 2 (`planning/my_planner.py`).
+
+| Method | 10×10 SR | 10×10 Time | 12×12 SR | 12×12 Time | 12×12 Plan Len | 12×12 Fails |
+| --- | --- | --- | --- | --- | --- | --- |
+| CRANE (full) | 1.000 | 13.56s | 0.917 | 26.72s | 47.64 | p8 |
+
+- Plans are **shorter** than LLM-Flax (47.64 vs 52.91) — EH lock forces direct cooperative plans, no detour.
+- Only p8 fails — 15 ExtraHeavy boxes, hardest problem; also fails for LLM-Flax+manual.
+
+---
+
+### Phase 6: CRANE Ablation — Standard Timeout (120s) ✓
+
+Goal: Quantify individual contributions of each CRANE component.
+
+| Variant | Robot Pinning | EH Lock | 12×12 SR | Plan Len | Fails |
+| --- | --- | --- | --- | --- | --- |
+| LLM-Flax+multi | ✗ | ✗ | 0.917 | 52.91 | p1 |
+| CRANE-no-lock (pin only) | ✓ | ✗ | 0.833 | 60.50 | p7, p8 |
+| CRANE-no-pin (EH lock only) | ✗ | ✓ | 0.833 | 52.50 | p7, p8 |
+| **CRANE (full)** | ✓ | ✓ | **0.917** | **47.64** | p8 |
+
+**Insight (120s)**: Neither component alone recovers SR=0.917 — both together are synergistic. EH lock shortens plans by forcing direct cooperative routes. Robot pinning gives FD precise spatial context for both robots.
+
+---
+
+### Phase 7: Tight-Timeout Stress Test (30s) ✓
+
+Goal: Expose the ExtraHeavy relaxation failure mode more sharply. At 30s, the recovery loop (Step 3 / LLM recovery) has far less budget to compensate for invalid plans produced by ExtraHeavy relaxation.
+
+**Why LLM-Flax drops from SR=0.917 (120s) to SR=0.833 (30s):**
+
+```text
+Step 2 (~5s budget):  isextraheavy rule relaxes ExtraHeavy
+                      FD returns single-robot plan → validate fails
+
+Step 3 + recovery (~25s left):  must re-plan on full problem
+                                p5 runs out of 25s → timeout
+
+At 120s: ~100s for recovery → p5 succeeds
+At 30s:   ~25s for recovery → p5 times out → SR drops
+```
+
+CRANE's EH lock eliminates the recovery loop entirely: FD sees ExtraHeavy from Step 2 and finds the cooperative plan directly.
+
+| Variant | Robot Pinning | EH Lock | 12×12 SR (30s) | Plan Len | Fails |
+| --- | --- | --- | --- | --- | --- |
+| LLM-Flax+multi | ✗ | ✗ | 0.833 | 48.50 | **p5**, p8 |
+| CRANE-no-lock (pin only) | ✓ | ✗ | 0.917 | 52.18 | p2 |
+| CRANE-no-pin (EH lock only) | ✗ | ✓ | **0.917** | 46.36 | p8 |
+| **CRANE (full)** | ✓ | ✓ | **0.917** | **45.55** | p8 |
+| Flax + manual | N/A | N/A | 0.917 | 45.18 | p8 |
+
+**Key finding**: EH lock alone (CRANE-no-pin) recovers SR to 0.917 and prevents p5 failure — confirming EH lock as the principled mechanism against ExtraHeavy relaxation failure. Robot pinning adds spatial context for FD, yielding the shortest plans (45.55) when combined.
+
+---
+
+## Phase 8–9: Isaac Sim Validation ✅ DONE
+
+### Goal
+
+Validate the CRANE pipeline in **NVIDIA Isaac Sim** (physics engine) to show:
+
+1. **Obstacle classification**: Physics-based identification of EH / Heavy / Light from mass properties → maps to PDDL predicates.
+2. **Cooperative execution**: CRANE plan executed by two simulated forklifts.
+
+### Codex Isaac Sim Branch (2026-05-11)
+
+Codex adds a non-invasive `_codex` execution path for testing the physical
+execution gap without changing the existing Claude/forklift pipeline.
+This is an Isaac Sim validation branch only; it does not modify or depend on
+the existing MiniGrid environment.
+
+| File | Role |
+| --- | --- |
+| `src/generate_isaacsim_mazenamo_multi_robotdog_codex.py` | Generates the same CRANE/PDDL scene with two Spot/ANYmal robot-dog prims instead of forklifts |
+| `src/solve_isaacsim_mazenamo_multi_crane_codex.py` | Loads the same USD scene, builds/solves the same PDDL problem, then executes with the Codex controller |
+| `src/my_utils/isaacsim_utils_codex.py` | Generic robot-dog-style kinematic primitive controller for navigation, obstacle clearing, relocation, and cooperative clearing |
+| `scripts/run_isaacsim_spot_codex.sh` | One-command Docker wrapper for the Spot-based Codex experiment |
+
+Design intent:
+
+- Existing files remain untouched; Codex experiments live in `_codex` files.
+- The generator places `Spot_0/1` or `ANYmal_0/1` into the same PDDL-derived
+  obstacle/goal layout that the forklift scene uses.
+- Each robot dog gets a visible front/face-mounted manipulator concept
+  (`CodexFaceManipulator`) with a short boom and push pad. This represents
+  pushing, bracing, obstacle alignment, and cooperative clearing affordances rather
+  than claiming physically accurate heavy lifting by a full arm controller.
+- The executor aliases those robot-dog prims back to PDDL robots `r1/r2`, so
+  the successful CRANE/PDDL task-planning layer is unchanged.
+- The Isaac story is obstacle-centric: robot dogs restore navigability by
+  clearing a blocked cell, relocating a movable obstacle, or cooperatively
+  moving an ExtraHeavy obstacle that one robot cannot handle alone.
+- Manipulation is executed as deterministic kinematic primitives: the robot
+  moves to the symbolic target, uses the front manipulator/push pad to displace
+  the obstacle, and updates the obstacle pose with the robot. This is a
+  baseline for closing the task-planning-to-execution loop before adding richer
+  gait, contact, arm, or head controllers.
+
+Important limitation:
+
+- The current Codex Spot executor is **not** a real robot-dog controller. It
+  does not command Spot joints, gait, contact force, balance, or the official
+  Spot locomotion policy. It directly updates USD poses to validate that the
+  CRANE/PDDL plan can be grounded into an Isaac obstacle-clearing scene.
+- The stable default is therefore `NO_PHYSICS=1`: use it as a deterministic
+  kinematic baseline and concept visualization, not as evidence of physically
+  valid Spot manipulation.
+- A physics-valid next step should wrap Isaac Sim's official
+  `SpotFlatTerrainPolicy`, which accepts base velocity commands `[vx, vy, wz]`,
+  and then layer local waypoint following plus contact-aware obstacle clearing
+  on top of that locomotion policy.
+
+Execution semantics:
+
+| PDDL/Isaac action | Robot-dog interpretation |
+| --- | --- |
+| `push` | A single robot clears a path cell by pushing a movable obstacle with the front pad |
+| `pickup` / `place*` | A single robot relocates a light obstacle to free space or onto another obstacle |
+| `coopcarry` | Two robots bracket an obstacle and shift it together to open the route |
+| `coopp` | Two robots form a train behind an ExtraHeavy obstacle and push it cooperatively |
+
+Run inside Isaac Sim:
+
+```bash
+cd /workspace/crane
+
+# Generate a robot-dog scene from the already-successful CRANE/PDDL problem:
+/isaac-sim/python.sh src/generate_isaacsim_mazenamo_multi_robotdog_codex.py \
+    --size 12 --problem_idx 0 --mode hard --robot spot
+
+/isaac-sim/python.sh src/solve_isaacsim_mazenamo_multi_crane_codex.py \
+    --size 12 --problem_idx 0 --planner crane --embodiment spot --headless \
+    --max-actions 20 --video-stride 2
+```
+
+Docker form, matching the current IsaacLab container workflow:
+
+```bash
+# Recommended stable Spot validation path:
+MAX_ACTIONS=30 \
+PLAN_FILE=mazenamo_multi_problems_12x12/solution/multi_solution_0.txt \
+scripts/run_isaacsim_spot_codex.sh
+```
+
+By default the wrapper uses `USE_ORIGINAL_PDDL=1`, so Isaac validates the
+already-successful CRANE/PDDL problem directly instead of rebuilding a new PDDL
+problem from stage geometry. The wrapper also defaults to `NO_VIDEO=1` and
+`NO_PHYSICS=1` to avoid presenting root-pose kinematic playback as physical
+Spot control.
+
+For `12x12 #0`, the saved CRANE/PDDL solution contains cooperative actions
+early in the plan: `coopcarry` at action index 14 and `coopp` at action index
+28. `MAX_ACTIONS=30` executes through both Spot/Spot cooperative steps.
+`NO_PHYSICS=1` keeps this as a stable USD-level kinematic validation;
+physics/contact-rich Spot control is the next layer after this baseline.
+
+Equivalent expanded Docker commands:
+
+```bash
+docker exec isaac-lab-ros2 bash -c "cd /workspace/crane && \
+  /isaac-sim/python.sh src/generate_isaacsim_mazenamo_multi_robotdog_codex.py \
+  --size 12 --problem_idx 0 --mode hard --robot spot"
+
+docker exec isaac-lab-ros2 bash -c "cd /workspace/crane && \
+  /isaac-sim/python.sh src/solve_isaacsim_mazenamo_multi_crane_codex.py \
+  --size 12 --problem_idx 0 --planner crane --embodiment spot --headless \
+  --max-actions 30 --use-original-pddl --no-video --no-physics \
+  --plan-file mazenamo_multi_problems_12x12/solution/multi_solution_0.txt"
+```
+
+If another Isaac Sim run is active, wait for it to finish before launching the
+Codex path. The Codex output filenames use `_codex`, so they do not overwrite
+the existing Claude/forklift videos or traces.
+
+Outputs:
+
+- `assets/2x2_namo_multi_robotdog_spot_12_0.usd`
+- `assets/crane_multi_12x12_0_codex.mp4`
+- `assets/crane_multi_12x12_0_codex_actions.json`
+
+### Classification Results (2026-05-07)
+
+**Method**: `classify_obstacle_by_mass()` — reads rigid-body mass from USD physics properties.
+Thresholds: mass ≥ 150 kg → ExtraHeavy; mass ≥ 50 kg → Heavy; else → Light.
+
+| Problem | Total Obstacles | EH | Heavy | Light | Accuracy |
+| ------- | -------------- | -- | ----- | ----- | -------- |
+| 12×12 #0 | 31 | 6 | 16 | 9 | **100%** |
+| 12×12 #1 | 27 | 14 | 6 | 7 | **100%** |
+| 12×12 #2 | 36 | 15 | 14 | 7 | **100%** |
+| 12×12 #3 | 32 | 14 | 13 | 5 | **100%** |
+| 12×12 #4 | 34 | 15 | 10 | 9 | **100%** |
+| **Total** | **160** | 64 | 59 | 37 | **100%** |
+
+JSON results saved to `assets/crane_multi_12x12_{0..4}_classification.json`.
+
+### Setup
+
+**Docker**: `isaac-lab-ros2` container via `IsaacLab/docker/docker-compose.yaml` + `docker-compose.override.yaml`
+
+```bash
+cd ~/IsaacLab
+docker compose -f docker/docker-compose.yaml -f docker/docker-compose.override.yaml up -d isaac-lab-ros2
+docker exec -it isaac-lab-ros2 bash
+```
+
+**Inside container**, the repo is mounted at `/workspace/crane`.
+
+**Asset URLs** (NVIDIA S3 CDN, auto-fetched by Isaac Sim — no local download needed):
+
+| Asset | CDN path (under `Assets/Isaac/5.1/`) |
+| --- | --- |
+| Forklift (physics joints) | `Isaac/Robots/IsaacSim/ForkliftB/forklift_b.usd` |
+| PlasticBox / IndustrialBox | `NVIDIA/Assets/DigitalTwin/.../Box_A/Box_A09_40x30x23cm_PR_V_NVD_01.usd` |
+| Cardbox (Light) | `NVIDIA/Assets/ArchVis/Industrial/Containers/Cardboard/Cardbox_A1.usd` |
+| Pallet | `NVIDIA/Assets/DigitalTwin/.../Pallets/Plastic/Export_A/ExportPallet_A04_PR_NVD_01.usd` |
+| Traffic cone (wall) | `NVIDIA/Assets/DigitalTwin/.../Cones/Heavy-Duty_Traffic/HeavyDutyTrafficCone_A05_71cm_PR_V_NVD_01.usd` |
+| Goal marker | `NVIDIA/Assets/ArchVis/Residential/Misc/Dropcloths/GroundCloth_01.usd` |
+
+### Pipeline (full reproducibility)
+
+**Step 1 — Generate USD scene** (from PDDL gridmap):
+
+```bash
+cd /workspace/crane
+/isaac-sim/python.sh src/generate_isaacsim_mazenamo_multi_from_gridmap.py \
+    --size 12 --problem_idx 0 --mode hard
+# Output: assets/2x2_namo_multi_12_0.usd
+```
+
+- Creates a fresh stage (ground plane) + places forklifts + obstacles from PDDL grid
+- Assets fetched on-demand from NVIDIA CDN (no pre-download needed)
+- Repeat for `--problem_idx 0..11` to generate all 12 hard test problems
+
+**Step 2 — Run classification + solve + execute**:
+
+```bash
+/isaac-sim/python.sh src/solve_isaacsim_mazenamo_multi_crane.py \
+    --size 12 --problem_idx 0 --classify --headless
+# Output: assets/crane_multi_12x12_0.mp4 + assets/crane_multi_12x12_0_classification.json
+```
+
+- `--classify` probes each obstacle with forklift push → measures displacement → EH/Heavy/Light
+- Maps classification → PDDL predicates (isExtraHeavy / isHeavy / isLight)
+- Runs CRANE planner → executes plan with MultiRobotController
+
+### Classification Logic (`ObstacleClassifier`, `src/my_utils/isaacsim_utils.py`)
+
+```text
+Robot approaches obstacle → pushes for PROBE_STEPS (120) sim steps → measure displacement
+
+displacement < 0.05 m  → ExtraHeavy  (200 kg, needs cooperative action)
+displacement < 0.20 m  → Heavy       (100 kg, single robot can push slowly)
+else                   → Light        (20 kg,  single robot pushes easily)
+```
+
+Ground truth labels come from prim name: `IndustrialBox_*` = EH, `PlasticBox_*` = Heavy, `Cardbox_*` = Light.
+
+### Key Changes Made (2026-05-07)
+
+- `IsaacLab/docker/docker-compose.override.yaml`: bind mount `coop-flax` → `crane`
+- `src/my_utils/__init__.py`: replaced `Collected_*` local paths with NVIDIA S3 CDN URLs
+- `src/generate_isaacsim_mazenamo_multi_from_gridmap.py`: removed dependency on pre-built warehouse base scene; now creates fresh stage with `create_new_stage()` + `GroundPlane`
+- `src/solve_isaacsim_mazenamo_multi_crane.py`: default rule paths updated to `mazenamo_multi_*_gemma3-12b.json`
+- `scripts/generate_crane_*.py`: updated hardcoded `coop-flax` path to `crane`
+
+---
+
+## Phase 10–11: CRANE Execution & LLM Motion Planning 🔧 IN PROGRESS
+
+Execute the full CRANE pipeline (classify → plan → execute) in Isaac Sim with
+two real forklift robots. Phase 10 targets reliable multi-robot execution of
+the symbolic CRANE plan. Phase 11 integrates `LLMMotionPlanner` so each PDDL
+action's motion steps are generated on-the-fly by `gemma3:12b`.
+
+### Architecture
+
+```text
+CRANEPlanner (Level 1)
+  └─ symbolic action sequence  (e.g., pickup r1 Cardbox_2 p3 p5)
+
+MultiRobotController.step()  — called every Isaac Sim frame
+  ├─ _update_transform()      r1, r2  (refresh position/rotation from USD)
+  ├─ update_cargo()           r1, r2  (keep kinematic box glued to forks)
+  └─ dispatch action → ForkliftController (r1 or r2, or both for coop)
+
+ForkliftController (per robot)
+  ├─ move(p1, p2)             point-to-point navigation with heading alignment
+  ├─ pickup(o, p1, p2)        4-phase: approach → insert fork → attach → carry
+  ├─ place(o, p1, p2)         4-phase: approach → position → settle → detach
+  └─ coopp / coopp_side       synchronized two-robot push
+```
+
+### Key Implementation Details (2026-05-11)
+
+| Fix | Description |
+| --- | --- |
+| Cardinal approach | `_snap_to_cardinal()` snaps approach direction to N/S/E/W; `approach_pos = box_pos - snap_dir * 1.5` prevents diagonal fork insertion |
+| Body-frame cargo tracking | Box offset stored as `R⁻¹ * (box_world - robot_world)` at attach; rotated back each frame via `R * body_offset` — box stays on forks during turns |
+| Fork-delta Z | `fork_delta = current_fork_target - attach_fork_target`; box Z tracks fork height continuously |
+| 30-frame settle before detach | Robot velocity set to 0, fork lowered for 30 frames before `_detach_cargo()` — prevents box being "thrown" on release |
+| `move(p1, p1)` for return phases | Pickup/place Phase 4 uses `move(p1, p1)` instead of manual backward drive; terminates reliably at < 0.5 m and avoids 5° heading oscillation |
+| Transform-before-cargo update order | `_update_transform()` called before `update_cargo()` in each step — eliminates 1-frame pose lag |
+| Camera centroid | `_setup_cameras()` computes grid centroid from `pos_dict`; eye at `[cx-2d, cy-14d, 16d]` — both robots visible in frame |
+| `MAX_ACTION_STEPS = 8000` | Per-action timeout (~133 s at 60 fps) prevents hang on impossible actions |
+
+### Current Status (2026-05-11)
+
+`move` action for the first robot is stalling for 4800+ steps before timeout.
+Root cause under investigation: possible 5° re-alignment loop preventing
+sustained forward progress when heading drifts during `move()`.
+
+**Run command (inside Docker container):**
+
+```bash
+cd /workspace/crane
+/isaac-sim/python.sh src/solve_isaacsim_mazenamo_multi_crane.py \
+    --size 12 --problem_idx 0 --headless \
+    > /tmp/solve_run.log 2>&1 &
+tail -f /tmp/solve_run.log
+```
+
+---
+
+## Final Results Summary
+
+### 10×10 Medium (n=20, timeout=60s)
+
+All Flax-family methods SR=1.000. PLOI=0.500. Problems are solved by the 3-step cascade in all cases.
+
+### 12×12 Hard (n=12, timeout=120s) — Main Results
+
+| Method | Rules | SR | Time (s) | Plan Len | Fails |
+| --- | --- | --- | --- | --- | --- |
+| Pure FD | — | **1.000** | 13.97 | 50.50 | — |
+| PLOI | — | 0.250 | 43.13 | 32.00* | p0,1,2,4,6,7,8,10,11 |
+| Flax + manual | single-agent | **1.000** | 30.51 | 53.83 | — |
+| LLM-Flax + manual | single-agent | 0.917 | 21.77 | 43.73* | p8 |
+| LLM-Flax + multi | cooperative LLM | 0.917 | 35.52 | 52.91 | p1 |
+| **CRANE** | cooperative LLM | **0.917** | **26.72** | **47.64** | p8 |
+
+*Survivorship bias: lower SR → only easier problems → artificially shorter conditional average.
+
+### 12×12 Hard (n=12, timeout=30s) — Stress Test (CRANE's clearest advantage)
+
+| Method | SR | Plan Len | Fails |
+| --- | --- | --- | --- |
+| LLM-Flax + multi | 0.833 | 48.50 | p5, p8 |
+| Flax + manual | 0.917 | 45.18 | p8 |
+| **CRANE** | **0.917** | **45.55** | p8 |
+
+CRANE matches Flax+manual SR at 30s while LLM-Flax (without EH lock) drops — demonstrating that the EH lock provides a principled guarantee against ExtraHeavy relaxation failure, not just a time-budget artifact.
+
+---
+
+---
+
+### Phase 8: Isaac Sim Multi-Robot Environment Setup 🔧 SCRIPTS READY
+
+Goal: Validate the full CRANE pipeline in a physics simulator — classification → planning → cooperative execution.
+
+#### New contribution: Force-Based Obstacle Difficulty Classification
+
+Real robots cannot know object mass in advance. CRANE's real-world deployment requires an online classification step that maps force feedback to EH/H/L labels:
+
+| Label | Isaac Sim mass | Push displacement (100 steps) | Classification rule |
+| ----- | -------------- | ----------------------------- | ------------------- |
+| ExtraHeavy | 200 kg | < 0.05 m | Single robot cannot move it → requires CoopPushTrain or CoopCarrySandwich |
+| Heavy | 100 kg | 0.05–0.20 m | Single robot can push |
+| Light | 60 kg (Cardbox + Pallet) | > 0.20 m | Single robot pushes easily |
+
+#### New scripts
+
+| Script | Description | Status |
+| ------ | ----------- | ------ |
+| `src/generate_isaacsim_mazenamo_multi_from_gridmap.py` | Parse multi-robot PDDL → USD scene (two forklifts, IndustrialBox/PlasticBox/Cardbox) | ✅ READY |
+| `src/my_utils/isaacsim_utils.py` | +`isaacsim_to_pddl_multi`, `get_isaacsim_action_list_multi`, `MultiRobotController`, `ObstacleClassifier` | ✅ READY |
+| `src/solve_isaacsim_mazenamo_multi_crane.py` | Full pipeline: load USD → classify → plan → execute → record video | ✅ READY |
+| `src/generate_coop_demo_scene.py` | Minimal 4-position demo scene — single EH box blocking both robots, no bypass paths | ✅ READY |
+| `src/solve_coop_demo.py` | Load demo USD → hand-crafted PDDL → pure FD (1-action plan) → execute + record video | ✅ READY |
+
+#### Isaac Sim setup (Docker)
+
+Isaac Sim runs inside the **IsaacLab Docker container** (`isaac-lab-ros2`).
+A `docker-compose.override.yaml` bind-mounts this repo into the container.
+
+##### Prerequisites
+
+1. Install Docker and NVIDIA Container Toolkit — follow the [IsaacLab Docker guide](https://isaac-sim.github.io/IsaacLab/main/source/deployment/docker.html).
+1. Clone [IsaacLab](https://github.com/isaac-sim/IsaacLab) and pull images:
+
+```bash
+git clone https://github.com/isaac-sim/IsaacLab.git ~/IsaacLab
+cd ~/IsaacLab/docker
+./container.py start isaac-lab-ros2   # pulls & starts the container (~20 GB)
+```
+
+1. Place the override file (already in this repo at `docker/docker-compose.override.yaml`, or create it):
+
+```yaml
+# ~/IsaacLab/docker/docker-compose.override.yaml
+services:
+  isaac-lab-ros2:
+    volumes:
+      - type: bind
+        source: ${HOME}/crane
+        target: /workspace/crane
+```
+
+> **Why override instead of editing docker-compose.yaml?**
+> The override file adds the bind-mount without touching IsaacLab's original compose file, so future `git pull` in IsaacLab won't create conflicts.
+
+```bash
+# 1. (One-time) Recreate container with crane bind mount
+cd ~/IsaacLab/docker
+docker compose --profile ros2 up -d --force-recreate
+
+# 2. Generate multi-robot USD scene
+docker exec isaac-lab-ros2 bash -c "
+  cd /workspace/crane
+  /isaac-sim/python.sh src/generate_isaacsim_mazenamo_multi_from_gridmap.py \
+      --size 12 --problem_idx 0
+"
+
+# 3. Run CRANE: classify → plan → execute → record video
+docker exec isaac-lab-ros2 bash -c "
+  cd /workspace/crane
+  /isaac-sim/python.sh src/solve_isaacsim_mazenamo_multi_crane.py \
+      --size 12 --problem_idx 0 --classify --headless
+"
+```
+
+Isaac Sim Python binary inside the container: `/isaac-sim/python.sh`
+
+#### Cooperative Demo (Option C) — Forced CoopPushTrainWhenDown
+
+A minimal test to verify that the cooperative execution pipeline works end-to-end.
+Creates a hand-crafted 4-position corridor (single column, no bypass paths) where
+one ExtraHeavy box is the *only* obstacle. The PDDL is written manually so the only
+valid plan is exactly one `CoopPushTrainWhenDown` action. Pure FD finds it in < 1 s.
+
+**Layout** (y-axis, "down" = −Y in Isaac Sim):
+
+```text
+y = 2·U (3.4 m)  Forklift_1 (r2), dirIsDown
+y = 1·U (1.7 m)  Forklift_0 (r1), dirIsDown
+y = 0            IndustrialBox_0 (200 kg ExtraHeavy)
+y = −1·U         p_dest  (synthetic empty position)
+
+Goal: rAt r1 p_box,  rAt r2 p_r1   (satisfied by exactly one CoopPushTrain)
+```
+
+**Run** (inside Docker container):
+
+```bash
+cd /workspace/crane
+
+# Step 1: generate the minimal USD scene  (~30–60 s first launch)
+/isaac-sim/python.sh src/generate_coop_demo_scene.py
+
+# Step 2: plan + execute + record  (output: assets/coop_demo.mp4)
+/isaac-sim/python.sh src/solve_coop_demo.py --headless \
+    > /tmp/coop_demo.log 2>&1 &
+
+tail -f /tmp/coop_demo.log    # watch progress
+```
+
+Expected log output:
+
+```text
+Plan found in 0.XYs  (1 actions):
+  CoopPushTrainWhenDown(r1:robot,r2:robot,IndustrialBox_0:obstacle,...)
+CoopPushTrain actions in plan: 1
+Isaac Sim actions: 1  (1 cooperative)
+Renderer ready: mean=XX  max=255
+Recording → .../assets/coop_demo.mp4
+```
+
+Output: `assets/coop_demo.mp4` — both forklifts drive forward simultaneously,
+pushing the ExtraHeavy box one cell down.
+
+---
+
+#### Experiment E1: Scene generation
+
+- [ ] Generate USD scene for `multi_problem_0` (12×12, 6 EH obstacles)
+- [ ] Verify two forklifts, IndustrialBox (×6), PlasticBox, Cardbox placed correctly
+- [ ] Screenshot/video of initial scene
+
+#### Experiment E2: Obstacle classification accuracy
+
+- [ ] Run `--classify` on problems 0–4 (5 scenes)
+- [ ] Record per-obstacle: true label vs. predicted label
+- [ ] Expected accuracy ≥ 95% (clear mass separation: 60 / 100 / 200 kg)
+
+#### Experiment E3: CRANE cooperative execution
+
+- [ ] Run `solve_isaacsim_mazenamo_multi_crane.py` on problem 0
+- [ ] Verify `CoopPushTrain` and `CoopCarrySandwich` execute correctly
+- [ ] Record plan length, execution time, success/failure
+- [ ] Video of cooperative execution
+
+#### Experiment E4: End-to-end pipeline (classify → plan → execute)
+
+- [ ] Run with `--classify` flag on 5 problems
+- [ ] Metrics: classification accuracy, planning SR, execution SR
+- [ ] Compare execution SR: CRANE vs. single-robot FD (expected: single fails on EH)
+
+---
+
+## Setup & Running
+
+```bash
+# Conda environment
+conda activate crane
+
+# Generate cooperative problems (10×10)
+python src/generate_mazenamo_multi_problems.py \
+    --size 10 --max_problems 50 --test_ratio 0.4 \
+    --extra_heavy_prob 0.12 --seed 42
+
+# Generate cooperative problems (12×12)
+python src/generate_mazenamo_multi_problems.py \
+    --size 12 --max_problems 30 --test_ratio 0.4 \
+    --extra_heavy_prob 0.12 --min_extra_heavy 3 --seed 42
+
+# Generate LLM rules for cooperative domain (Phase 3)
+python scripts/generate_rules_llm.py \
+    --domain pddl_files/domains/mazenamo_multi.pddl \
+    --model gemma3:12b
+
+# Analyze results
+python scripts/analyze_cooperative_results.py
 ```
 
 ---
 
 ## File Structure
 
-```
-scripts/
-  generate_rules_llm.py       # Stage 1: LLM rule generation
-  compare_rules.py            # Ablation experiment runner (all stages)
+```text
+pddl_files/domains/
+  mazenamo.pddl                  # Single-agent domain (Paper 1: LLM-Flax)
+  mazenamo_multi.pddl            # Cooperative domain  (Paper 2: CRANE)
 
-guidance/
-  gnn_guidance.py             # Baseline: GNN object scorer (requires training)
-  llm_recovery_guidance.py    # Stage 2: LLM failure recovery
-  llm_object_guidance.py      # Stage 3: LLM zero-shot object scorer
+src/
+  main.py                                          # PDDL experiment entry point
+  generate_mazenamo_multi_problems.py              # Problem generator (double verification)
+  generate_isaacsim_mazenamo_multi_from_gridmap.py # [NEW] Multi-robot USD scene generator
+  solve_isaacsim_mazenamo_multi_crane.py           # [NEW] Full pipeline: classify→plan→execute
+  my_utils/
+    isaacsim_utils.py            # [EXTENDED] +MultiRobotController, ObstacleClassifier,
+                                 #             isaacsim_to_pddl_multi, action_list_multi
 
 planning/
-  my_planner.py               # FlaxPlanner + LLMFlaxPlanner (Stage 2)
+  my_planner.py                  # FlaxPlanner, LLMFlaxPlanner, CRANEPlanner
 
 config/
-  mazenamo_relaxation_rules_1.json              # Manual (baseline)
-  mazenamo_complementary_rules.json             # Manual (baseline)
-  mazenamo_relaxation_rules_qwen2.5-14b.json    # Stage 1 output
-  mazenamo_complementary_rules_qwen2.5-14b.json # Stage 1 output
+  mazenamo_relaxation_rules_1.json              # Paper 1: manual single-agent rules
+  mazenamo_complementary_rules.json             # Paper 1: manual single-agent rules
+  mazenamo_multi_relaxation_rules_gemma3-12b.json     # Paper 2: LLM cooperative rules
+  mazenamo_multi_complementary_rules_gemma3-12b.json  # Paper 2: LLM cooperative rules
 
-results/
-  ablation_*.json             # Experiment results
+scripts/
+  generate_rules_llm.py          # LLM rule generation (+ arity validation fix)
+  analyze_cooperative_results.py # Results table: SR, plan len, expected energy
 
-paper/
-  main.tex                    # Paper draft
-  refs.bib                    # References
+pddlgym/pddl/
+  mazenamo_multi_12x12/          # Cooperative problems (18 train, size 12×12)
+  mazenamo_multi_12x12_test/     # Test problems (12 test, size 12×12)
 ```
 
 ---
 
-## Acknowledgments
+## Foundation (Paper 1)
 
-This project builds directly on **Flax** — the neuro-symbolic task planner developed by Du et al. (2026).
-The core three-step planning loop (GNN pruning → relaxation → complementary expansion), the MazeNamo benchmark, and the GNN training infrastructure are all from the original Flax system.
-Our contribution is three stages of LLM-based automation layered on top of the unmodified Flax planner.
+CRANE builds on **LLM-Flax** (Kim & Lee, 2026) and **Flax** (Du et al., 2026).
 
 ```bibtex
+@misc{kim2026llmflaxgeneralizablerobotic,
+  title={LLM-Flax: Generalizable Robotic Task Planning via Neuro-Symbolic Approaches with Large Language Models},
+  author={Seongmin Kim and Daegyu Lee},
+  year={2026},
+  eprint={2604.26569},
+  archivePrefix={arXiv},
+  primaryClass={cs.RO},
+  url={https://arxiv.org/abs/2604.26569}
+}
+
 @article{du2026fast,
   title={Fast Task Planning with Neuro-Symbolic Relaxation},
   author={Du, Qiwei and Li, Bowen and Du, Yi and Su, Shaoshu and Fu, Taimeng
           and Zhan, Zitong and Zhao, Zhipeng and Wang, Chen},
   journal={IEEE Robotics and Automation Letters},
   year={2026},
-  publisher={IEEE},
   note={arXiv:2507.15975}
 }
 ```

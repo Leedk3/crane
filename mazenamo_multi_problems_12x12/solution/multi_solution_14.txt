@@ -1,0 +1,45 @@
+turnrightwhenleft r2
+moveforwardwhenleft r1 p20 p19
+moveforwardwhenleft r1 p19 p18
+moveforwardwhenleft r1 p18 p17
+turnleftwhenleft r1
+moveforwardwhendown r1 p17 p29
+pushobstaclewhendown r1 o11 p29 p41 p53
+pushobstaclewhendown r1 o11 p41 p53 p65
+turnleftwhendown r1
+moveforwardwhenright r1 p53 p54
+pickupfromgroundwhenright r1 o15 p54 p55
+turnrightwhenright r1
+turnrightwhendown r1
+placeongroundwhenleft r1 o15 p54 p53
+turnleftwhenleft r1
+turnleftwhendown r1
+turnleftwhenup r2
+moveforwardwhenleft r2 p92 p91
+turnleftwhenleft r2
+moveforwardwhendown r2 p91 p103
+turnrightwhendown r2
+moveforwardwhenleft r2 p103 p102
+turnleftwhenleft r2
+moveforwardwhendown r2 p102 p114
+turnrightwhendown r2
+moveforwardwhenright r1 p54 p55
+turnrightwhenright r1
+moveforwardwhendown r1 p55 p67
+moveforwardwhendown r1 p67 p79
+moveforwardwhendown r1 p79 p91
+moveforwardwhendown r1 p91 p103
+moveforwardwhendown r1 p103 p115
+turnrightwhendown r1
+cooppushtrainwhenleft r2 r1 o29 p115 p114 p113 p112
+cooppushtrainwhenleft r2 r1 o29 p114 p113 p112 p111
+cooppushtrainwhenleft r2 r1 o29 p113 p112 p111 p110
+cooppushtrainwhenleft r2 r1 o29 p112 p111 p110 p109
+turnrightwhenleft r1
+turnrightwhenleft r2
+turnrightwhenup r2
+moveforwardwhenup r1 p111 p99
+moveforwardwhenright r2 p110 p111
+pushobstaclewhenup r1 o25 p99 p87 p75
+pushobstaclewhenup r1 o25 p87 p75 p63
+pushobstaclewhenup r1 o25 p75 p63 p51
