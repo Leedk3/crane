@@ -115,6 +115,15 @@ Two robots must cooperate to move `ExtraHeavyBox` obstacles that block both goal
 
 PDDL enforcement: `PushObstacle` has `(not (isExtraHeavy ?o))` guard — single robot cannot push ExtraHeavyBox.
 
+Embodiment note: train/sandwich formations are the right abstraction for the
+MiniGrid/PDDL layer, where two robots cannot occupy or push the same box face
+side-by-side in one discrete cell. In the Isaac Sim physics layer, the same
+symbolic cooperative actions can be grounded differently: two Spot robots are
+placed left/right behind one obstacle face and execute a side-by-side push.
+Thus CRANE keeps train/sandwich as the symbolic planning model, while the
+physics validation uses side-by-side pushing as the robot-dog manipulation
+primitive.
+
 ### CRANEPlanner: Key Mechanisms
 
 **EH lock** (in `_plan_step2`, `planning/my_planner.py`):
@@ -158,117 +167,110 @@ if self._use_robot_pinning:
 
 ---
 
-## Two-Level LLM Architecture
+## Sim-to-Sim Feasibility: Hierarchical Navigation Stack
 
-CRANE uses LLMs at **two levels of abstraction**:
+CRANE's symbolic plans are validated on legged robots (Boston Dynamics Spot) in
+NVIDIA Isaac Sim using a three-tier hierarchical navigation stack.
 
 ```text
-Level 1 — Task Planning (✅ DONE)
-  LLM generates PDDL relaxation / complementary rules
-  → CRANE planner finds cooperative symbolic action sequence
-  → Validated on MazeNamo-Multi grid (SR = 0.917 @ 30s)
-
-Level 2 — Motion Planning (🔧 IN PROGRESS)
-  LLM generates motion primitive sequences per PDDL action
-  → ForkliftController executes move_to / set_fork_height / drive steps
-  → Integrated into MultiRobotController; debugging in Isaac Sim
+Task Layer  (1 Hz)    CRANE symbolic plan → assign action goals to r1/r2 queues
+      ↓
+Navigation  (50 Hz)   TaskAwareNavigator: A* on dynamic occupancy grid + ORCA
+      ↓
+Locomotion  (500 Hz)  SpotFlatTerrainPolicy: pre-trained RL gait via physics callback
 ```
 
-### Level 2: LLM Motion Planner — Implementation (🔧 IN PROGRESS)
+### Why the frequency decoupling matters
 
-For each PDDL action, a prompt is constructed from robot/object/goal positions.
-`gemma3:12b` (via ollama) returns a JSON step list. `ForkliftController` in
-`src/my_utils/isaacsim_utils.py` executes each step frame-by-frame in Isaac Sim.
+`SpotFlatTerrainPolicy` (NVIDIA's pre-trained Spot gait controller) has PD gains
+tuned for 500 Hz physics. At lower rates (e.g., 60 Hz), the constraint solver
+diverges and Spot falls immediately. A kinematic executor (USD pose teleport)
+avoids this but is physically unrealistic. The physics callback approach solves
+both problems:
 
-**LLM output format (JSON):**
+- `physics_dt = 1/500 Hz` → stable Spot gait (Isaac Sim auto-substeps PhysX)
+- Navigation at `rendering_dt = 1/50 Hz` → practical simulation speed (~50 fps)
+- Task dispatch decoupled from both → asynchronous r1 / r2 queues
 
-```json
-{
-  "steps": [
-    {"type": "move_to",         "x": 2.1, "y": 4.3},
-    {"type": "set_fork_height", "height": 0.0},
-    {"type": "drive_forward",   "distance": 0.8},
-    {"type": "attach_cargo",    "object": "Cardbox_3"},
-    {"type": "set_fork_height", "height": 1.0},
-    {"type": "move_to",         "x": 2.1, "y": 7.0},
-    {"type": "set_fork_height", "height": 0.0},
-    {"type": "detach_cargo",    "object": "Cardbox_3"}
-  ]
-}
+### Navigation stack architecture
+
+| Module | File | Frequency | Role |
+| --- | --- | --- | --- |
+| `TaskAwareNavigator` | `src/my_utils/navigation.py` | 50 Hz | A* + ORCA cmd_vel |
+| `SpotPolicyController` | `src/my_utils/isaacsim_utils_spot.py` | 500 Hz (physics CB) | Locomotion |
+| `RLMultiRobotDogController` | `src/my_utils/isaacsim_utils_spot.py` | 50 Hz | Parallel r1/r2 dispatch |
+| Solve script | `src/solve_isaacsim_mazenamo_multi_crane_spot.py` | — | Scene + plan setup |
+
+### Key insight: task planner and navigation are fully decoupled
+
+This is the central architectural contribution of the sim-to-sim section. The task planner (CRANE/PDDL) and the navigation stack communicate through a **thin action interface**: a list of typed PDDL actions (`move`, `push`, `pickup`, `coopp`, …) with goal coordinates. The navigation layer translates each action type into motion primitives without any knowledge of the planner's internal state, objectives, or search history.
+
+```text
+CRANE symbolic plan  ──[action list]──▶  TaskAwareNavigator
+ (planning layer)                         (navigation layer)
+   operates at 1 Hz                         operates at 50 Hz
+   outputs: [{type, goal, ...}]             outputs: [vx, wz] cmd_vel
+                                            ↓
+                                       SpotFlatTerrainPolicy
+                                         (locomotion layer)
+                                           operates at 500 Hz
+                                           outputs: joint torques
 ```
 
-**Supported PDDL actions → motion sequences:**
+This means:
 
-| PDDL Action | Motion primitives |
+- **Any** PDDL task planner (FD alone, LLM-Flax, CRANE, or a future method) can drive the same Spot robots in Isaac Sim without modification
+- The navigation stack is **domain-agnostic**: it only knows goal positions and action types, not the planning domain
+- Replacing CRANE with another planner requires zero changes to navigation, locomotion, or Isaac Sim integration
+
+This mirrors real-world ROS2 deployments where `move_base` / Nav2 is a separate system from the task planner, and both communicate via standard interfaces (`/cmd_vel`, action servers). Our navigation layer outputs the same standard `[vx, wz]` body-frame command compatible with the Boston Dynamics API.
+
+**Key contributions of the navigation layer:**
+
+1. **A\* path planning** on a dynamic occupancy grid built from USD stage geometry.
+   The grid is rebuilt when each action starts, with inflation radius = `ROBOT_RADIUS`
+   (configuration-space expansion).
+
+2. **Task-aware obstacle classification**: during `push`/`pickup`, the target object
+   is excluded from the occupancy grid so the approach path can reach it directly,
+   without treating it as an obstacle.
+
+3. **ORCA multi-robot collision avoidance**: each robot computes a half-plane
+   constraint from the other robot's ORCA velocity obstacle, then projects its
+   preferred velocity into the feasible region. This prevents deadlock and
+   head-on collisions during parallel execution.
+
+4. **Parallel independent queues**: r1 and r2 each have their own action queue
+   dispatched independently. Both robots step every simulation frame. This
+   eliminates the sequential bottleneck of the kinematic baseline and enables
+   cooperative formations without serialization.
+
+### Sim-to-real transfer
+
+The navigation layer outputs `[vx, wz]` body-frame commands — identical to
+ROS2's `cmd_vel` Twist message — making this architecture directly deployable
+with the Spot SDK or ROS2 Nav2 on a real robot.
+
+### Implementation status
+
+| Component | Status |
 | --- | --- |
-| `move` | Handled by hardcoded `ForkliftController.move()` (LLM adds no value here) |
-| `push` | move_to → drive_forward |
-| `pickup` | cardinal-approach → set_fork_height(0) → drive_forward → attach_cargo → set_fork_height(1) → move_to |
-| `placeonground` / `placeonobstacle` | cardinal-approach → drive_forward → settle → detach_cargo → retreat |
-| `coopp` / `coopp_side` / `coopcarry` | Hardcoded synchronized drive (LLM not used) |
+| `TaskAwareNavigator` (A* + ORCA + task-aware obstacles) | ✅ Done |
+| `SpotPolicyController` with physics callback (500 Hz) | ✅ Done |
+| Parallel r1/r2 independent dispatch | ✅ Done |
+| ORCA sibling registration | ✅ Done |
+| Physics substep decoupling (`physics_dt=1/500`) | ✅ Done |
+| End-to-end Isaac Sim run — r1:39/39, r2:20/20 (all actions including `coopp`) | ✅ Done |
+| Task planner ↔ navigation decoupling (planner-agnostic action interface) | ✅ Done |
 
-**Implementation status:**
-
-| Step | File | Status |
-| --- | --- | --- |
-| `LLMMotionPlanner` | `planning/motion_planner.py` | ✅ Done |
-| `ForkliftController` 4-phase primitives | `src/my_utils/isaacsim_utils.py` | ✅ Done |
-| `MultiRobotController` integration | `src/my_utils/isaacsim_utils.py` | ✅ Done |
-| Isaac Sim end-to-end debugging | `src/solve_isaacsim_mazenamo_multi_crane.py` | 🔧 Debugging |
-
-### Level 2: ForkliftController — Motion Primitives
-
-`pickup()` and `place()` both follow a **4-phase cardinal approach** pattern to
-ensure forks enter the box axis-aligned (not diagonally), which is required for
-reliable attach/detach in Isaac Sim physics.
-
-**`_snap_to_cardinal(diff)`** — module-level helper:  
-Snaps the p1→p2 approach direction to the nearest cardinal direction (N/S/E/W).
-Prevents diagonal fork insertion that causes box position errors.
-
-```python
-def _snap_to_cardinal(diff: Gf.Vec3d) -> Gf.Vec3d:
-    dx, dy = float(diff[0]), float(diff[1])
-    if abs(dx) >= abs(dy):
-        return Gf.Vec3d(1.0 if dx >= 0 else -1.0, 0.0, 0.0)
-    return Gf.Vec3d(0.0, 1.0 if dy >= 0 else -1.0, 0.0)
-```
-
-**`pickup()` — 4 phases:**
-1. `move(approach_pos)` — navigate to 1.5 m before box on cardinal axis
-2. Lower fork to `H_PLACEONGROUND`, drive straight into box until distance < 0.9 m
-3. `_attach_cargo(o)` at ground level, then lift fork to `H_MOVE`
-4. `move(p1, p1)` — return to start position carrying box
-
-**`place()` — 4 phases:**
-1. `move(approach_pos)` — navigate to 1.5 m before destination on cardinal axis
-2. Drive straight to destination with heading alignment
-3. 30-frame settle (robot velocity = 0) → `_detach_cargo()` — prevents box "throw"
-4. `move(p1, p1)` — retreat to start position
-
-**Body-frame cargo tracking** — cargo follows robot during turns:
-```python
-# At attach: store body-frame offset
-world_offset = box_pos - robot_pos
-self._cargo_body_offset = rotation.GetInverse().TransformDir(world_offset)
-self._cargo_attach_fork = lift_joint.GetTargetPositionAttr().Get()
-
-# Every frame in update_cargo():
-world_xy  = rotation.TransformDir(self._cargo_body_offset)
-fork_delta = current_fork - self._cargo_attach_fork
-new_pos = robot_pos + world_xy + Gf.Vec3d(0, 0, fork_delta)
-```
-
-**Fork-delta Z tracking** — box height follows fork:  
-`fork_delta = current_fork_target - attach_fork_target`; box Z = `ground_z + fork_delta`.
-
-### Level 2: Evaluation Metrics
+### Evaluation Metrics
 
 | Metric | Description |
 | --- | --- |
-| Per-action success rate | pickup / place / push individual success rate |
-| Full plan execution rate | Fraction of plans fully executed in Isaac Sim |
-| Symbolic–Physical gap | PDDL planning SR vs. Isaac Sim execution SR |
+| Per-action execution success rate | push / pickup / place individual success in physics sim |
+| Full plan execution rate | Fraction of CRANE plans fully executed in Isaac Sim |
+| Symbolic–physical gap | PDDL planning SR vs. Isaac Sim execution SR |
+| Navigation efficiency | Path length ratio (A* path / straight-line distance) |
 
 ---
 
@@ -286,9 +288,8 @@ new_pos = robot_pos + world_xy + Gf.Vec3d(0, 0, fork_delta)
 | 7 | Tight-timeout stress test 30s | ✅ DONE |
 | 8 | **Isaac Sim multi-robot scene setup** | ✅ DONE |
 | 9 | **Obstacle difficulty classification experiment** | ✅ DONE (160/160 = 100%) |
-| 10 | **CRANE cooperative execution in Isaac Sim** | 🔧 IN PROGRESS |
-| 11 | **LLM Motion Planning (Level 2)** | 🔧 IN PROGRESS |
-| 12 | **End-to-end physics feasibility study** | 📋 TODO |
+| 10 | **Hierarchical navigation stack (A* + ORCA + SpotPolicy)** | ✅ DONE — r1:31/31, r2:19/19, zero falls |
+| 11 | **Task-wise RL training (Isaac Lab + Spot+Arm)** | 🔧 IN PROGRESS |
 
 ---
 
@@ -463,7 +464,12 @@ the existing MiniGrid environment.
 | `src/generate_isaacsim_mazenamo_multi_robotdog_codex.py` | Generates the same CRANE/PDDL scene with two Spot/ANYmal robot-dog prims instead of forklifts |
 | `src/solve_isaacsim_mazenamo_multi_crane_codex.py` | Loads the same USD scene, builds/solves the same PDDL problem, then executes with the Codex controller |
 | `src/my_utils/isaacsim_utils_codex.py` | Generic robot-dog-style kinematic primitive controller for navigation, obstacle clearing, relocation, and cooperative clearing |
+| `src/solve_isaacsim_spot_policy_codex.py` | Physics-based Spot validation runner that wraps Isaac Sim's learned `SpotFlatTerrainPolicy` |
+| `src/solve_isaacsim_spot_policy_crane_trace_codex.py` | Replays selected CRANE/PDDL trace primitives with Spot policy locomotion at the original trace coordinates |
+| `src/my_utils/spot_policy_codex.py` | Converts CRANE-style waypoint/push targets into Spot base velocity commands `[vx, vy, wz]` |
 | `scripts/run_isaacsim_spot_codex.sh` | One-command Docker wrapper for the Spot-based Codex experiment |
+| `scripts/run_isaacsim_spot_policy_codex.sh` | Docker wrapper for the Spot policy validation scenarios |
+| `scripts/run_isaacsim_spot_policy_crane_trace_codex.sh` | Docker wrapper for CRANE trace primitive replay with Spot policy |
 
 Design intent:
 
@@ -499,14 +505,48 @@ Important limitation:
   and then layer local waypoint following plus contact-aware obstacle clearing
   on top of that locomotion policy.
 
+Spot policy validation:
+
+- `solve_isaacsim_spot_policy_codex.py` now wraps Isaac Sim's learned
+  `SpotFlatTerrainPolicy` and commands each Spot through physics callbacks,
+  matching NVIDIA's standalone policy example rather than teleporting robot
+  roots.
+- The validation runner currently tests three primitive layers: blank-grid
+  PDDL-style waypoint following, single Spot box push, and two-Spot cooperative
+  box push. Between primitive tests the runner resets Spot poses; this keeps the
+  tests independent and avoids presenting a stitched reset as a continuous task
+  plan execution.
+- Latest policy run (`SCENARIO=all`, 2026-05-11): waypoint success `6/6`,
+  single push displacement `0.553 m`, cooperative push displacement `0.458 m`,
+  both push success flags `true`.
+
+CRANE trace policy replay:
+
+- `solve_isaacsim_spot_policy_crane_trace_codex.py` reads the existing
+  `assets/crane_multi_12x12_0_codex_actions.json` action trace and selects real
+  CRANE/PDDL primitive coordinates for physical Spot-policy replay.
+- The single-robot test uses the first `push` action (`o8`) with a smaller,
+  lighter box so the Spot policy can produce stable contact-driven motion. The
+  cooperative test uses the CRANE `coopp` trace coordinates, but embodies the
+  action as a side-by-side push: both Spots stand behind the same box face at
+  left/right offsets and push in the same direction. This avoids train and
+  sandwich formations only at the physics-control layer; the MiniGrid/PDDL
+  planning layer still uses train/sandwich because those formations are the
+  correct discrete cooperative abstraction.
+- Latest CRANE trace policy run (2026-05-12): single push displacement
+  `0.482 m`, cooperative side-by-side push displacement `0.403 m`, both success
+  flags `true`, final stage `done`. This is primitive-level replay of CRANE
+  trace actions, not full continuous execution of the entire 46-action PDDL
+  plan.
+
 Execution semantics:
 
 | PDDL/Isaac action | Robot-dog interpretation |
 | --- | --- |
 | `push` | A single robot clears a path cell by pushing a movable obstacle with the front pad |
 | `pickup` / `place*` | A single robot relocates a light obstacle to free space or onto another obstacle |
-| `coopcarry` | Two robots bracket an obstacle and shift it together to open the route |
-| `coopp` | Two robots form a train behind an ExtraHeavy obstacle and push it cooperatively |
+| `coopcarry` | Symbolic cooperative transport action; not used as the current Spot physical primitive |
+| `coopp` | Two robot dogs stand side-by-side behind one obstacle face and push together |
 
 Run inside Isaac Sim:
 
@@ -529,6 +569,18 @@ Docker form, matching the current IsaacLab container workflow:
 MAX_ACTIONS=30 \
 PLAN_FILE=mazenamo_multi_problems_12x12/solution/multi_solution_0.txt \
 scripts/run_isaacsim_spot_codex.sh
+```
+
+Policy-based Spot validation:
+
+```bash
+# Runs waypoint, single-push, and cooperative-push validation with video.
+SCENARIO=all RECORD_VIDEO=1 MAX_STEPS=6500 VIDEO_STRIDE=4 \
+scripts/run_isaacsim_spot_policy_codex.sh
+
+# Replays real CRANE/PDDL trace push/coopp primitives with video.
+RECORD_VIDEO=1 MAX_STEPS=6500 VIDEO_STRIDE=4 \
+scripts/run_isaacsim_spot_policy_crane_trace_codex.sh
 ```
 
 By default the wrapper uses `USE_ORIGINAL_PDDL=1`, so Isaac validates the
@@ -566,6 +618,12 @@ Outputs:
 - `assets/2x2_namo_multi_robotdog_spot_12_0.usd`
 - `assets/crane_multi_12x12_0_codex.mp4`
 - `assets/crane_multi_12x12_0_codex_actions.json`
+- `assets/spot_policy_codex_all.mp4`
+- `assets/spot_policy_codex_all_metrics.json`
+- `assets/spot_policy_crane_trace_codex.mp4`
+- `assets/spot_policy_crane_trace_codex_metrics.json`
+- `assets/spot_policy_crane_trace_codex_diag.png`
+- `assets/spot_policy_crane_trace_codex_montage.jpg`
 
 ### Classification Results (2026-05-07)
 
@@ -655,7 +713,170 @@ Ground truth labels come from prim name: `IndustrialBox_*` = EH, `PlasticBox_*` 
 
 ---
 
-## Phase 10–11: CRANE Execution & LLM Motion Planning 🔧 IN PROGRESS
+## Phase 11: Task-Wise RL Training with Isaac Lab 🔧 IN PROGRESS
+
+### Motivation
+
+The PDDL→Isaac Sim direct-transfer experiment (Phase 10) demonstrated symbolic plan execution with real Spot locomotion, but boxes were not physically moved — `set_prim_world_pose()` writes were disabled to avoid the USD↔Fabric sync that snaps robots (see Phase 10 appendix notes). The revised experiment trains **task-specific RL policies** for each manipulation primitive, then deploys them in Isaac Sim as the execution backend.
+
+**Paper contribution**: Task-wise RL training per mission → PDDL computed in operating environment → pre-trained RL modules respond to multiple task types (push / pick-and-place / coop-push).
+
+### Robot Platform: Spot+Arm
+
+Boston Dynamics Spot with arm attachment — common platform for all three tasks.
+
+- USD: `{ISAAC_NUCLEUS_DIR}/Robots/BostonDynamics/spot/spot_with_arm.usd` *(verify filename on Nucleus at runtime)*
+- 12 leg joints + 7 arm joints (sh0, sh1, el0, el1, wr0, wr1, f1x)
+
+### Three RL Tasks
+
+| Task | Gym ID | Envs | Episode | Object | Action space |
+| --- | --- | --- | --- | --- | --- |
+| Push | `Isaac-CRANE-SpotArm-Push-v0` | 4096 | 30 s | 0.15 m cube, 0.5 kg | 12 leg joints |
+| Pick & Place | `Isaac-CRANE-SpotArm-PickPlace-v0` | 2048 | 40 s | 0.10 m cube, 0.3 kg | 12 legs + 7 arm |
+| Coop Push | `Isaac-CRANE-SpotArm-CoopPush-v0` | 2048 | 40 s | 0.30 m cube, 5.0 kg | 12 leg joints × 2 |
+
+### Files
+
+```text
+isaaclab_envs/
+├── __init__.py                      # gym.register() for all 6 env IDs
+├── spot_arm_cfg.py                  # SPOT_ARM_CFG ArticulationCfg
+├── mdp/
+│   ├── observations.py              # object/target in robot frame, partner state
+│   ├── rewards.py                   # box_to_target, box_moving, robot_behind, lifted, placed
+│   └── terminations.py              # too_far, placed_success
+├── push/push_env_cfg.py             # SpotArmPushEnvCfg
+├── pick_place/pick_place_env_cfg.py # SpotArmPickPlaceEnvCfg (+ arm, ee_frame)
+├── coop_push/coop_push_env_cfg.py   # SpotArmCoopPushEnvCfg (partner obs, shared policy)
+└── train.py                         # training entry point
+```
+
+### Docker execution
+
+Isaac Lab must run inside the `crane_run32` Docker container (Isaac Sim requires CUDA + container drivers; `isaaclab` is not installed in the host environment).
+
+```bash
+# Push task — 4096 parallel envs
+docker exec -it crane_run32 bash -c "
+  cd /workspace/isaaclab && \
+  ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
+    --task Isaac-CRANE-SpotArm-Push-v0 \
+    --num_envs 4096 \
+    --headless
+"
+
+# Pick and Place
+docker exec -it crane_run32 bash -c "
+  cd /workspace/isaaclab && \
+  ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
+    --task Isaac-CRANE-SpotArm-PickPlace-v0 \
+    --num_envs 2048 \
+    --headless
+"
+
+# Cooperative Push
+docker exec -it crane_run32 bash -c "
+  cd /workspace/isaaclab && \
+  ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
+    --task Isaac-CRANE-SpotArm-CoopPush-v0 \
+    --num_envs 2048 \
+    --headless
+"
+
+# Resume from checkpoint
+docker exec -it crane_run32 bash -c "
+  cd /workspace/isaaclab && \
+  ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
+    --task Isaac-CRANE-SpotArm-Push-v0 \
+    --checkpoint /root/crane/logs/rsl_rl/crane_spot_push/<run>/model_<iter>.pt \
+    --headless
+"
+```
+
+Logs are saved to `/root/crane/logs/rsl_rl/<experiment_name>/` inside the container (bind-mounted from `~/crane/logs/`).
+
+**⚠️ Before first run**: verify the Spot+Arm USD path on Nucleus:
+
+```bash
+docker exec -it crane_run32 bash -c "
+  /workspace/isaaclab/_isaac_sim/python.sh -c \"
+from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
+import os
+spot_dir = ISAAC_NUCLEUS_DIR + '/Robots/BostonDynamics/spot'
+print(spot_dir)
+# list available USD files via omni.client if Nucleus is reachable
+\"
+"
+```
+
+If the file is named differently (e.g., `spot_arm.usd`), update `_SPOT_ARM_USD` in `isaaclab_envs/spot_arm_cfg.py`.
+
+### Physics settings (same as Spot locomotion baseline)
+
+| Parameter | Value | Reason |
+| --- | --- | --- |
+| `sim.dt` | 0.002 s | 500 Hz physics — required for Spot PD gains |
+| `decimation` | 10 | Policy at 50 Hz |
+| `episode_length_s` | 30–40 s | Enough time to reach, push/pick, transport |
+| Num envs | 2048–4096 | GPU-parallel RSL-RL rollouts |
+
+---
+
+## Phase 10: Sim-to-Sim Feasibility — Direct PDDL→Isaac Transfer ✅ DONE
+
+### Result
+
+Full 12×12 hard problem executed: r1 31/31 actions, r2 19/19 actions, 50 total dispatched, zero falls, 18,000 frames (~6 min). Video: `assets/crane_multi_12x12_0_spot.mp4`.
+
+**Limitation**: Physical box movement was skipped — `set_prim_world_pose()` on physics-backed prims triggers a deferred USD↔Fabric sync that snaps Spot robots to z≈0.07 m. Boxes are carried conceptually (Python state only). This limitation motivates Phase 11 (Isaac Lab + task-wise RL).
+
+See [PDDL→Isaac Engineering Challenges](#appendix-pddl-to-isaac-engineering-challenges) for the 5 root causes and fixes.
+
+### Navigation stack
+
+```text
+Task Layer  (1 Hz)    CRANE symbolic plan → assign action goals to r1/r2 queues
+      ↓
+Navigation  (50 Hz)   TaskAwareNavigator: A* on dynamic occupancy grid + ORCA
+      ↓
+Locomotion  (500 Hz)  SpotFlatTerrainPolicy: pre-trained RL gait via physics callback
+```
+
+| Module | File | Frequency |
+| --- | --- | --- |
+| `TaskAwareNavigator` | `src/my_utils/navigation.py` | 50 Hz |
+| `SpotPolicyController` | `src/my_utils/isaacsim_utils_spot.py` | 500 Hz (physics CB) |
+| `RLMultiRobotDogController` | `src/my_utils/isaacsim_utils_spot.py` | 50 Hz |
+| Solve script | `src/solve_isaacsim_mazenamo_multi_crane_spot.py` | — |
+
+**Run command:**
+
+```bash
+docker exec -it crane_run32 bash -c "
+  cd /root/crane && \
+  /isaac-sim/python.sh src/solve_isaacsim_mazenamo_multi_crane_spot.py \
+    --size 12 --problem_idx 0 --headless
+"
+```
+
+### Appendix: PDDL-to-Isaac Engineering Challenges
+
+Five root causes for Spot robot snapping (z≈0.50 m → z≈0.07 m) in Isaac Sim 4.x:
+
+| # | Trigger | Fix |
+| --- | --- | --- |
+| 1 | `stage.Traverse()` during A* obstacle refresh | Pre-scan `/World.GetChildren()` once at init |
+| 2 | `omni.usd.get_world_transform_matrix()` on box prims each replan | Cache all box (x,y) once at `initialize()` |
+| 3 | `get_prim_world_position()` in `_attach_cargo()` | Moved inside `else` branch (always provides body_x) |
+| 4 | `set_prim_kinematic()` writing `physics:rigidBodyEnabled` | Removed (no-op in RL mode) |
+| 5 | `set_prim_world_pose()` in `update_cargo()` at 500 Hz | Removed (conceptual carry only) |
+
+**Rule for Isaac Sim 4.x RL mode**: Never read or write USD attributes on physics-backed prims during active simulation. Use physics backend APIs exclusively.
+
+---
+
+## Phase 10 (Legacy): CRANE Execution & LLM Motion Planning 🔧 IN PROGRESS
 
 Execute the full CRANE pipeline (classify → plan → execute) in Isaac Sim with
 two real forklift robots. Phase 10 targets reliable multi-robot execution of

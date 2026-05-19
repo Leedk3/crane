@@ -32,9 +32,8 @@ SPEED_BACK_WHEEL_TURNING = 10
 H_PLACEONGROUND = -0.1
 H_PLACEONOBJECT = 0.6
 H_MOVE = 1.4
-KINEMATIC_SPEED = 2.5        # m/s  — robot translation speed (kinematic mode)
-KINEMATIC_ROT_SPEED = 200.0  # deg/s — robot rotation speed   (kinematic mode)
-KINEMATIC_ARRIVAL = 0.15     # m    — arrival distance threshold
+KINEMATIC_ARRIVAL   = 0.15   # m    — arrival distance threshold (navigation)
+PHYSICS_ANGLE_THRESH = 8.0   # deg  — rotate-in-place until heading error < this
 
 
 def remove_previous_semantics(stage, recursive: bool = False):
@@ -704,39 +703,50 @@ class ForkliftController:
         self._kin_angle = float(angle_deg)
 
     def move(self, p1, p2):
-        """Kinematic navigation: smooth lerp toward p2 each frame.
+        """Two-phase physics navigation: rotate in place, then drive forward.
 
-        Uses internal _kin_xy/_kin_angle trackers (set by _set_kinematic_pose)
-        rather than self.translation/rot_angle from physics, because the physics
-        engine may lag or override the kinematic XformOp by up to one frame.
-        p1 is unused (kept for API compatibility with callers).
+        Phase 1 — |heading_error| > PHYSICS_ANGLE_THRESH:
+            In-place rotation via rollers only (back wheel stopped).
+        Phase 2 — |heading_error| ≤ PHYSICS_ANGLE_THRESH:
+            Straight drive via back wheel (rollers stopped).
+        Arrival — dist < KINEMATIC_ARRIVAL: all motors off, return True.
+
+        Separating rotation from translation eliminates the steering
+        oscillation that plagued the original combined controller.
+        p1 is unused (kept for API compatibility).
         """
-        kin_x     = self._kin_xy[0]    if self._kin_xy    is not None else self.translation[0]
-        kin_y     = self._kin_xy[1]    if self._kin_xy    is not None else self.translation[1]
-        kin_angle = self._kin_angle    if self._kin_angle is not None else self.rot_angle
-
-        diff = Gf.Vec3d(p2[0] - kin_x, p2[1] - kin_y, 0.0)
+        diff = Gf.Vec3d(p2[0] - self.translation[0],
+                        p2[1] - self.translation[1], 0.0)
         dist = diff.GetLength()
         if dist < KINEMATIC_ARRIVAL:
+            self.back_wheel_drive_drive_api.GetTargetVelocityAttr().Set(0)
+            self._turning_end()
             return True
 
         tgt_angle = self._get_tgt_rot_angle(diff)
-        da = tgt_angle - kin_angle
+        da = tgt_angle - self.rot_angle
         if da >  180: da -= 360
         if da < -180: da += 360
 
-        rot_step  = min(abs(da), KINEMATIC_ROT_SPEED / 60.0)
-        new_angle = kin_angle + math.copysign(rot_step, da)
-
-        heading_err = abs(da)
-        if heading_err < 20.0:
-            fwd = min(dist, KINEMATIC_SPEED / 60.0) * (1.0 - heading_err / 40.0)
-            d   = diff.GetNormalized()
-            new_pos = Gf.Vec3d(kin_x + d[0] * fwd, kin_y + d[1] * fwd, 0.0)
+        if abs(da) > PHYSICS_ANGLE_THRESH:
+            # Phase 1: rotate in place — rollers only, back wheel stopped
+            self.back_wheel_drive_drive_api.GetTargetVelocityAttr().Set(0)
+            self.back_wheel_swivel_drive_api.GetTargetPositionAttr().Set(0)
+            if da > 0:
+                self.front_right_roller_drive_api.GetTargetVelocityAttr().Set(self.SPEED_ROLLER)
+                self.back_right_roller_drive_api.GetTargetVelocityAttr().Set(self.SPEED_ROLLER)
+                self.front_left_roller_drive_api.GetTargetVelocityAttr().Set(-self.SPEED_ROLLER)
+                self.back_left_roller_drive_api.GetTargetVelocityAttr().Set(-self.SPEED_ROLLER)
+            else:
+                self.front_right_roller_drive_api.GetTargetVelocityAttr().Set(-self.SPEED_ROLLER)
+                self.back_right_roller_drive_api.GetTargetVelocityAttr().Set(-self.SPEED_ROLLER)
+                self.front_left_roller_drive_api.GetTargetVelocityAttr().Set(self.SPEED_ROLLER)
+                self.back_left_roller_drive_api.GetTargetVelocityAttr().Set(self.SPEED_ROLLER)
         else:
-            new_pos = Gf.Vec3d(kin_x, kin_y, 0.0)
-
-        self._set_kinematic_pose(new_pos, new_angle)
+            # Phase 2: drive straight — back wheel only, rollers stopped
+            self._turning_end()
+            self.back_wheel_drive_drive_api.GetTargetVelocityAttr().Set(
+                -self.SPEED_BACK_WHEEL_MOVE)
         return False
 
     def push(self, o, p1, p2, p3):
@@ -1057,10 +1067,13 @@ def get_isaacsim_action_list_multi(plan, pos_dict, obj2pos=None):
             x1, y1 = pos_dict[vars[2]]
             x2, y2 = pos_dict[vars[3]]
             x3, y3 = pos_dict[vars[4]]
+            # vars[3] is the box's initial PDDL position → resolve to USD prim path
+            o_prim_path = pos_to_prim.get(vars[3], f"/World/{vars[1]}")
             isaacsim_action_list.append({
                 "action_name": "push",
                 "robot": vars[0],
                 "o": vars[1],
+                "o_prim": o_prim_path,
                 "p1": Gf.Vec3d(x1, y1, 0.0),
                 "p2": Gf.Vec3d(x2, y2, 0.0),
                 "p3": Gf.Vec3d(x3, y3, 0.0),
@@ -1110,10 +1123,13 @@ def get_isaacsim_action_list_multi(plan, pos_dict, obj2pos=None):
         elif "pickupfromground" in action_str:
             x1, y1 = pos_dict[vars[2]]
             x2, y2 = pos_dict[vars[3]]
+            # p2 (vars[3]) is where the robot approaches the box → box prim is there
+            o_prim_path = pos_to_prim.get(vars[3], f"/World/{vars[1]}")
             isaacsim_action_list.append({
                 "action_name": "pickup",
                 "robot": vars[0],
                 "o": vars[1],
+                "o_prim": o_prim_path,
                 "p1": Gf.Vec3d(x1, y1, 0.0),
                 "p2": Gf.Vec3d(x2, y2, 0.0),
             })
@@ -1121,10 +1137,13 @@ def get_isaacsim_action_list_multi(plan, pos_dict, obj2pos=None):
         elif "pickupfromobstacle" in action_str:
             x1, y1 = pos_dict[vars[3]]
             x2, y2 = pos_dict[vars[4]]
+            # p2 (vars[4]) is the approach/box position
+            o_prim_path = pos_to_prim.get(vars[4], f"/World/{vars[1]}")
             isaacsim_action_list.append({
                 "action_name": "pickup",
                 "robot": vars[0],
                 "o": vars[1],
+                "o_prim": o_prim_path,
                 "support": vars[2],
                 "p1": Gf.Vec3d(x1, y1, 0.0),
                 "p2": Gf.Vec3d(x2, y2, 0.0),

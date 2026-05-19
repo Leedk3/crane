@@ -376,6 +376,8 @@ def main():
     parser.add_argument("--problem_idx", type=int, default=0)
     parser.add_argument("--mode", type=str, default="hard")
     parser.add_argument("--robot", type=str, default="spot", choices=["spot", "anymal"])
+    parser.add_argument("--no-eh", action="store_true", dest="no_eh",
+                        help="Downgrade EXTRA_HEAVY boxes to HEAVY (PlasticBox instead of IndustrialBox)")
     args, _ = parser.parse_known_args()
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -397,6 +399,11 @@ def main():
         grid, _r1_pos, r1_dir, _r2_pos, r2_dir, _g1, _g2, sz = _parse_pddl_to_grid(pddl_path)
     else:
         raise FileNotFoundError(f"Neither PKL ({pkl_path}) nor PDDL ({pddl_path}) found")
+
+    if args.no_eh:
+        eh_count = sum(1 for row in grid for v in row if int(v) == EXTRA_HEAVY)
+        grid = [[HEAVY if int(v) == EXTRA_HEAVY else v for v in row] for row in grid]
+        print(f"--no-eh: downgraded {eh_count} EXTRA_HEAVY cells → HEAVY (PlasticBox)")
 
     suffix = "spot" if args.robot == "spot" else "anymal"
     out_usd = os.path.join(

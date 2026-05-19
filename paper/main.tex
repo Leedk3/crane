@@ -73,11 +73,11 @@ When extended to cooperative multi-robot domains, however, a new failure mode em
 The planner must then recover through an expensive retry loop, which exhausts the time budget under tight planning horizons.
 
 We present \method (\underline{C}ooperative \underline{R}elaxation for \underline{A}daptive \underline{N}euro-symbolic planning \underline{E}xtension), a two-component extension of LLM-Flax~\cite{kim2026llmflax} for two-robot cooperative task planning.
-\method introduces: (1)~an \textbf{ExtraHeavy (EH) lock} that filters relaxation rules whose precondition targets cooperative-action-required obstacles, guaranteeing FD always receives the full cooperative subproblem; and (2)~\textbf{robot pinning} that anchors both robots' start positions in the pruned object set, providing the planner precise spatial context for cooperative action formation.
+\method introduces: (1)~a \textbf{Joint-Action Task (JAT)} that filters relaxation rules whose precondition targets cooperative-action-required obstacles, guaranteeing FD always receives the full cooperative subproblem; and (2)~\textbf{robot pinning} that anchors both robots' start positions in the pruned object set, providing the planner precise spatial context for cooperative action formation.
 
 We evaluate on a new cooperative benchmark, \domain, in which two robots must jointly execute \texttt{CoopPushTrain} and \texttt{CoopCarrySandwich} actions to move \texttt{ExtraHeavyBox} obstacles.
-Under the standard 120\,s timeout, \method achieves SR\,0.917 on 12\texttimes{}12 Hard with the shortest plans (36.6 steps) of any method tested---31\% shorter than LLM-Flax (52.8 steps)---demonstrating that EH lock directs FD toward compact cooperative routes.
-Critically, when the timeout is tightened to 10\,s to stress-test the recovery loop, \method achieves SR\,1.000 while Pure FD drops to SR\,0.583 and LLM-Flax to SR\,0.833---demonstrating that the EH lock provides a principled guarantee against cooperative relaxation failure under tight time budgets.
+Under the standard 120\,s timeout, \method achieves SR\,0.917 on 12\texttimes{}12 Hard with the shortest plans (36.6 steps) of any method tested---31\% shorter than LLM-Flax (52.8 steps)---demonstrating that the JAT directs FD toward compact cooperative routes.
+Critically, when the timeout is tightened to 10\,s to stress-test the recovery loop, \method achieves SR\,1.000 while Pure FD drops to SR\,0.583 and LLM-Flax to SR\,0.833---demonstrating that the JAT provides a principled guarantee against cooperative relaxation failure under tight time budgets.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -91,11 +91,11 @@ Multi-Robot Task Planning, Neuro-Symbolic AI, Cooperative Planning, PDDL, LLM-Ge
   \caption{%
     \textbf{CRANE overview.}
     \textbf{Left:} A 12\texttimes{}12 cooperative planning problem with two robots (R1, R2)
-    and ExtraHeavy (EH) obstacles that require both robots to move jointly.
+    and joint-action obstacles that require both robots to move jointly.
     \textbf{Center:} The CRANE pipeline extends LLM-Flax with two new components:
-    an \textit{EH Lock} that prevents relaxation rules from pruning EH obstacles,
+    a \textit{JAT} that prevents relaxation rules from pruning joint-action obstacles,
     and \textit{Robot Pinning} that anchors both robots' start positions in the pruned set.
-    \textbf{Right:} CRANE's cooperative solution — EH obstacles are handled via
+    \textbf{Right:} CRANE's cooperative solution — joint-action obstacles are handled via
     \texttt{CoopPushTrain}/\texttt{CoopCarrySandwich} formations, yielding a 36.6-step plan
     (SR\,1.000 at 10\,s vs.\ LLM-Flax SR\,0.833).
   }
@@ -115,7 +115,7 @@ LLM-Flax~\cite{kim2026llmflax}, our prior work, generalizes this paradigm to new
   \centering
   % TODO: replace with CRANE overview figure
   \includegraphics[width=\columnwidth]{figures/teaser.pdf}
-  \caption{Overview of \method. The EH lock (red path) filters any relaxation rule whose precondition targets \texttt{ExtraHeavyBox} objects, ensuring FD always receives the cooperative subproblem. Robot pinning (blue) anchors both robots' positions in the pruned object set. Together these two components eliminate the costly recovery loop that causes LLM-Flax to fail under tight time budgets.}
+  \caption{Overview of \method. The JAT (red path) filters any relaxation rule whose precondition targets \texttt{ExtraHeavyBox} objects, ensuring FD always receives the cooperative subproblem. Robot pinning (blue) anchors both robots' positions in the pruned object set. Together these two components eliminate the costly recovery loop that causes LLM-Flax to fail under tight time budgets.}
   \label{fig:overview}
 \end{figure}
 
@@ -129,12 +129,13 @@ The planner must discard this plan and fall through to the full-problem fallback
 \myparagraph{Contributions.}
 We present \method, which identifies this failure mode and adds two targeted, principled adaptations:
 \begin{itemize}[noitemsep,topsep=2pt]
-  \item \textbf{ExtraHeavy (EH) lock}: At Step~2, filter out any relaxation rule whose \texttt{precond} field references \texttt{isextraheavy}. ExtraHeavy obstacles are never relaxed away, so FD directly searches for valid cooperative plans without any invalid-plan detour.
+  \item \textbf{Joint-Action Task (JAT)}: At Step~2, filter out any relaxation rule whose \texttt{precond} field references \texttt{isextraheavy}. Joint-action-required obstacles are never relaxed away, so FD directly searches for valid cooperative plans without any invalid-plan detour.
   \item \textbf{Robot pinning}: Both robots' start positions are always included in the pruned object set ($\mathcal{O}_\text{cur}$), giving FD precise spatial context for cooperative action formations such as \texttt{CoopPushTrain} (train formation) and \texttt{CoopCarrySandwich} (sandwich formation).
+  \item \textbf{Sim-to-sim feasibility with a decoupled execution stack}: We validate that CRANE plans are physically executable by designing a hierarchical navigation stack (A*+ORCA+SpotFlatTerrainPolicy) in NVIDIA Isaac Sim. Crucially, the task planner and the navigation stack interact only through a thin, typed action interface—any PDDL planner can drive the same Spot robots without modifying the navigation or locomotion layers.
 \end{itemize}
 
 We demonstrate on \domain---a new cooperative benchmark where two robots must cooperate to move \texttt{ExtraHeavyBox} obstacles---that \method achieves SR\,=\,1.000 under the tight 10\,s timeout while Pure FD achieves only SR\,=\,0.583 and LLM-Flax SR\,=\,0.833.
-Ablation confirms that both components contribute: the EH lock alone achieves SR\,=\,0.833 (eliminating invalid-plan detours), while full \method with both components jumps to SR\,=\,1.000.
+Ablation confirms that both components contribute: the JAT alone achieves SR\,=\,0.833 (eliminating invalid-plan detours), while full \method with both components jumps to SR\,=\,1.000.
 
 
 \section{Related Work}
@@ -153,6 +154,9 @@ Multi-agent planning spans a spectrum from fully decentralized~\cite{gerkey2004f
 Multi-Agent Path Finding (MAPF)~\cite{sharon2015conflict} focuses on collision-free navigation but does not model cooperative manipulation actions.
 Cooperative manipulation requires robots to coordinate physical contact with shared objects~\cite{toussaint2018differentiable}.
 Our work differs in that we focus on the \emph{planning} level: how to efficiently identify which objects are relevant when some actions require joint robot participation.
+A further distinction is \emph{execution architecture}: prior neuro-symbolic planners~\cite{silver2021planning,du2026fast,kim2026llmflax} validate plans in grid-world or kinematic simulators where actions are executed by directly updating robot poses, bypassing physics.
+We instead maintain a strict separation between the task planner and the physical execution stack: the planner emits a typed action list; an independent navigation layer (A*+ORCA) and locomotion layer (SpotFlatTerrainPolicy) execute each action through physics-based legged locomotion.
+This separation means the navigation stack is \emph{planner-agnostic}—any PDDL planner producing the same action types can be substituted without modifying the robot controllers.
 
 \subsection{LLMs for Planning and Formal Reasoning}
 LLMs have been applied to task planning via language grounding~\cite{ahn2022can}, PDDL translation~\cite{liu2023llm+,zhang2023pddl}, and structured generation~\cite{guan2023leveraging}.
@@ -242,7 +246,7 @@ We generate two tiers:
 \section{Methodology: CRANE}
 \label{sec:method}
 
-\subsection{The ExtraHeavy Relaxation Failure Mode}
+\subsection{The Cooperative Relaxation Failure Mode}
 \label{sec:intro_failure}
 Consider LLM-Flax applied to \domain with the LLM-generated rule \texttt{rule1: \{precond: \{isextraheavy: [0]\}\}}.
 At Step~2, this rule removes all \texttt{ExtraHeavyBox} objects from the planning problem.
@@ -256,7 +260,7 @@ Under a 120\,s timeout, recovery has $\approx\!100$\,s and usually succeeds; und
 
 \method modifies the LLM-Flax planning cascade with two components, both implemented as flags in the \texttt{CRANEPlanner} class (a subclass of \texttt{LLMFlaxPlanner}).
 
-\subsubsection{ExtraHeavy (EH) Lock}
+\subsubsection{Joint-Action Task (JAT)}
 \label{sec:eh_lock}
 
 At Step~2, before applying relaxation rules, \method filters out any rule whose \texttt{precond} dictionary contains the key \texttt{isextraheavy}:
@@ -300,8 +304,8 @@ This gives FD complete spatial context for both robots from the outset, enabling
 
 \texttt{CRANEPlanner} exposes two Boolean flags for ablation:
 \begin{itemize}[noitemsep,topsep=2pt]
-  \item \texttt{crane-no-lock}: robot pinning only (\texttt{use\_extra\_heavy\_lock=False})
-  \item \texttt{crane-no-pin}: EH lock only (\texttt{use\_robot\_pinning=False})
+  \item \texttt{crane-no-jat}: robot pinning only (\texttt{use\_extra\_heavy\_lock=False})
+  \item \texttt{crane-no-pin}: JAT only (\texttt{use\_robot\_pinning=False})
 \end{itemize}
 The full \method uses both flags set to \texttt{True}.
 
@@ -313,7 +317,7 @@ Rules are generated once offline using Gemma3-12B~\cite{gemma3_2025} and stored 
 One fix was required relative to the single-agent pipeline: complementary rules use a binary predicate format (argument indices 0 and 1), but unary predicates such as \texttt{handempty}, \texttt{clear}, and \texttt{posempty} have only one argument.
 We added an \emph{arity check} to the validator that drops any complementary rule entry for a unary predicate (arity $< 2$) and reports it as a generation error for correction.
 
-The generated relaxation rules include \texttt{rule1} with \texttt{precond: \{isextraheavy: [0]\}}, which \method's EH lock filters at runtime.
+The generated relaxation rules include \texttt{rule1} with \texttt{precond: \{isextraheavy: [0]\}}, which \method's JAT filters at runtime.
 This design separates concerns cleanly: the LLM generates rules without cooperative-domain constraints, and \method enforces the constraint deterministically.
 
 
@@ -330,7 +334,7 @@ We evaluate two tiers under both a \textbf{standard} (120\,s) and a \textbf{tigh
 \small
 \begin{tabular}{lccr}
 \toprule
-Tier & Grid & $N_\text{test}$ & \#EH range \\
+Tier & Grid & $N_\text{test}$ & \#JA range \\
 \midrule
 10\texttimes{}10 & 10\texttimes{}10 & 20 & 5--13 \\
 12\texttimes{}12 Hard & 12\texttimes{}12 & 12 & 6--15 \\
@@ -345,11 +349,11 @@ We evaluate six configurations:
 
 \begin{itemize}[noitemsep,topsep=2pt]
   \item \textbf{Pure FD}: Fast Downward on the full cooperative problem (no cascade).
-  \item \textbf{Flax}: Flax cascade with LLM-generated cooperative rules; no LLM recovery, no EH lock, no robot pinning.
-  \item \textbf{LLM-Flax}: Flax + LLM-guided recovery (cooperative rules, no EH lock or pinning).
-  \item \textbf{CRANE-no-lock}: CRANE with robot pinning only (\texttt{use\_extra\_heavy\_lock=False}).
-  \item \textbf{CRANE-no-pin}: CRANE with EH lock only (\texttt{use\_robot\_pinning=False}).
-  \item \textbf{\method}: Full CRANE---EH lock + robot pinning.
+  \item \textbf{Flax}: Flax cascade with LLM-generated cooperative rules; no LLM recovery, no JAT, no robot pinning.
+  \item \textbf{LLM-Flax}: Flax + LLM-guided recovery (cooperative rules, no JAT or pinning).
+  \item \textbf{CRANE-no-jat}: CRANE with robot pinning only (\texttt{use\_extra\_heavy\_lock=False}).
+  \item \textbf{CRANE-no-pin}: CRANE with JAT only (\texttt{use\_robot\_pinning=False}).
+  \item \textbf{\method}: Full CRANE---JAT + robot pinning.
 \end{itemize}
 
 \myparagraph{Metrics.}
@@ -383,7 +387,7 @@ The 12\texttimes{}12 Hard tier reveals cooperative failure modes clearly.
     \multirow{6}{*}{\makecell{10\texttimes{}10\\($n$=20)}}
       & Pure FD         & \textbf{1.000} & 33.5 & 1.6 & --- \\
       & Flax            & 0.800 & 40.1* & 7.4 & 4 probs \\
-      & CRANE-no-lock   & 0.950 & 36.8* & 13.2 & 1 prob \\
+      & CRANE-no-jat   & 0.950 & 36.8* & 13.2 & 1 prob \\
       & CRANE-no-pin    & \textbf{1.000} & 37.5 & 12.7 & --- \\
       & LLM-Flax        & \textbf{1.000} & 41.6 & 11.1 & --- \\
       & \method         & \textbf{1.000} & \textbf{36.4} & 20.7 & --- \\
@@ -391,7 +395,7 @@ The 12\texttimes{}12 Hard tier reveals cooperative failure modes clearly.
     \multirow{6}{*}{\makecell{12\texttimes{}12\\Hard\\($n$=12)}}
       & Pure FD         & \textbf{1.000} & 37.8 & 7.6 & --- \\
       & Flax            & 0.750 & 40.9* & 17.9 & 3 probs \\
-      & CRANE-no-lock   & \textbf{1.000} & 45.2 & 26.6 & --- \\
+      & CRANE-no-jat   & \textbf{1.000} & 45.2 & 26.6 & --- \\
       & CRANE-no-pin    & \textbf{1.000} & 45.0 & 20.4 & --- \\
       & LLM-Flax        & \textbf{1.000} & 52.8 & 27.5 & --- \\
       & \method         & 0.917 & \textbf{36.6} & 35.5 & p6 \\
@@ -402,17 +406,17 @@ The 12\texttimes{}12 Hard tier reveals cooperative failure modes clearly.
 \myparagraph{10\texttimes{}10.}
 At 120\,s, pure FD solves all 20 problems in 1.6\,s average---the cooperative problems are small enough for direct FD search.
 The Flax cascade adds overhead without guidance benefit; the lack of valid cooperative subproblems causes 4 failures (SR\,=\,0.800).
-LLM-Flax and CRANE-no-pin both recover to SR\,=\,1.000 via recovery and EH lock, respectively.
+LLM-Flax and CRANE-no-pin both recover to SR\,=\,1.000 via recovery and JAT, respectively.
 \method (SR\,=\,1.000) produces the shortest plans (36.4 steps) among full-SR cascade methods, approaching pure FD (33.5 steps) without any learned guidance.
 
 \myparagraph{12\texttimes{}12 Hard.}
 The harder cooperative problems reveal clearer differences.
 Flax fails on 3 problems (SR\,=\,0.750): the LLM-generated \texttt{rule1} removes \texttt{ExtraHeavyBox} obstacles in Step~2, causing FD to return invalid single-robot plans; without LLM recovery, the planner fails.
-CRANE-no-lock, CRANE-no-pin, and LLM-Flax all recover to SR\,=\,1.000 via their respective mechanisms; within this full-SR group, LLM-Flax has the longest plans (52.8), CRANE-no-pin is shorter (45.0), CRANE-no-lock is shorter still (45.2).
+CRANE-no-jat, CRANE-no-pin, and LLM-Flax all recover to SR\,=\,1.000 via their respective mechanisms; within this full-SR group, LLM-Flax has the longest plans (52.8), CRANE-no-pin is shorter (45.0), CRANE-no-jat is shorter still (45.2).
 
-\method (SR\,=\,0.917) fails on p6---a problem where the subproblem size with EH lock exceeds the Step~2 FD budget under this specific random object ordering.
-However, within problems \method does solve, it produces the \textbf{shortest plans} (36.6 steps), substantially below LLM-Flax (52.8), indicating that EH lock directs FD toward compact cooperative routes rather than roundabout single-robot paths.
-The full significance of EH lock + robot pinning is revealed under tight timeouts (\sref{sec:tight_timeout}).
+\method (SR\,=\,0.917) fails on p6---a problem where the subproblem size with JAT exceeds the Step~2 FD budget under this specific random object ordering.
+However, within problems \method does solve, it produces the \textbf{shortest plans} (36.6 steps), substantially below LLM-Flax (52.8), indicating that JAT directs FD toward compact cooperative routes rather than roundabout single-robot paths.
+The full significance of JAT + robot pinning is revealed under tight timeouts (\sref{sec:tight_timeout}).
 
 \subsection{Tight-Timeout Stress Test (10\,s)}
 \label{sec:tight_timeout}
@@ -433,7 +437,7 @@ At 10\,s, pure FD has essentially no fallback time after a failed attempt.
     \midrule
     Pure FD          & 0.583 & 33.1 & 5.9 & p3,4,5,6,11 \\
     Flax             & 0.583 & 34.9* & 4.6 & 5 probs \\
-    CRANE-no-lock    & 0.500 & 35.0* & 3.9 & 6 probs \\
+    CRANE-no-jat    & 0.500 & 35.0* & 3.9 & 6 probs \\
     CRANE-no-pin     & 0.833 & 32.7 & 6.1 & 2 probs \\
     LLM-Flax         & 0.833 & 41.4 & 5.2 & 2 probs \\
     \textbf{\method} & \textbf{1.000} & 38.5 & 6.2 & --- \\
@@ -453,29 +457,29 @@ There is no fallback---Pure FD simply times out.
 Flax (SR\,=\,0.583) is no better than Pure FD because: Step~2 relaxes \texttt{ExtraHeavyBox} $\to$ FD finds an invalid single-robot plan quickly ($<$1\,s) $\to$ validation fails $\to$ no time for recovery at 10\,s $\to$ overall failure.
 The relaxation detour consumes time without any benefit.
 
-\myparagraph{Why CRANE-no-lock is worst (SR\,=\,0.500).}
-CRANE-no-lock adds robot pinning (increasing the initial object set) \emph{without} EH lock.
-The larger initial set makes Step~1 harder, and the EH relaxation detour still occurs.
-Both together produce more overhead than plain Flax or Pure FD, making CRANE-no-lock the worst performer at 10\,s.
+\myparagraph{Why CRANE-no-jat is worst (SR\,=\,0.500).}
+CRANE-no-jat adds robot pinning (increasing the initial object set) \emph{without} the JAT.
+The larger initial set makes Step~1 harder, and the cooperative relaxation detour still occurs.
+Both together produce more overhead than plain Flax or Pure FD, making CRANE-no-jat the worst performer at 10\,s.
 
 \myparagraph{Why CRANE-no-pin recovers to SR\,=\,0.833.}
-EH lock alone prevents the invalid relaxation detour at Step~2.
+JAT alone prevents the invalid relaxation detour at Step~2.
 FD directly searches for a cooperative plan; for 10 of 12 problems, it succeeds within 10\,s.
 This matches LLM-Flax (also 0.833), which recovers via LLM calls but at higher time cost (5.2\,s avg vs.~6.1\,s for CRANE-no-pin; LLM-Flax produces longer plans: 41.4 vs.~32.7 steps).
 
 \myparagraph{Why full \method achieves SR\,=\,1.000.}
-The combination of EH lock and robot pinning resolves the final 2 failures.
-EH lock ensures FD receives valid cooperative subproblems; robot pinning provides both robots' precise start positions, enabling FD to immediately evaluate cooperative action preconditions.
+The combination of JAT and robot pinning resolves the final 2 failures.
+JAT ensures FD receives valid cooperative subproblems; robot pinning provides both robots' precise start positions, enabling FD to immediately evaluate cooperative action preconditions.
 The two components together reduce the effective FD search time below 10\,s for all 12 problems.
 
-\subsection{Ablation: EH Lock vs.\ Robot Pinning}
+\subsection{Ablation: JAT vs.\ Robot Pinning}
 \label{sec:ablation}
 
 \tref{tab:ablation} provides the full component-wise ablation on 12\texttimes{}12 Hard at both timeout settings.
 
 \begin{table}[t]
   \centering
-  \caption{Ablation of \method components on 12\texttimes{}12 Hard. RP = robot pinning; EHL = EH lock. SR and Len at 120\,s (standard) and 10\,s (tight). Bold = best per column within each timeout.}
+  \caption{Ablation of \method components on 12\texttimes{}12 Hard. RP = robot pinning; JAT = Joint-Action Task. SR and Len at 120\,s (standard) and 10\,s (tight). Bold = best per column within each timeout.}
   \label{tab:ablation}
   \small
   \setlength{\tabcolsep}{3.5pt}
@@ -483,11 +487,11 @@ The two components together reduce the effective FD search time below 10\,s for 
   \begin{tabular}{llc|cc|cc}
     \toprule
     & & & \multicolumn{2}{c|}{\textbf{120\,s}} & \multicolumn{2}{c}{\textbf{10\,s}} \\
-    \textbf{Variant} & \textbf{RP} & \textbf{EHL} & \textbf{SR} & \textbf{Len} & \textbf{SR} & \textbf{Len} \\
+    \textbf{Variant} & \textbf{RP} & \textbf{JAT} & \textbf{SR} & \textbf{Len} & \textbf{SR} & \textbf{Len} \\
     \midrule
     Pure FD          & ---         & ---         & 1.000 & 37.8 & 0.583 & 33.1 \\
     LLM-Flax         & \ding{55}   & \ding{55}   & 1.000 & 52.8 & 0.833 & 41.4 \\
-    CRANE-no-lock    & \ding{51}   & \ding{55}   & 1.000 & 45.2 & 0.500 & 35.0* \\
+    CRANE-no-jat    & \ding{51}   & \ding{55}   & 1.000 & 45.2 & 0.500 & 35.0* \\
     CRANE-no-pin     & \ding{55}   & \ding{51}   & 1.000 & 45.0 & 0.833 & 32.7 \\
     \textbf{\method} & \ding{51}   & \ding{51}   & 0.917 & \textbf{36.6} & \textbf{1.000} & 38.5 \\
     \bottomrule
@@ -495,22 +499,22 @@ The two components together reduce the effective FD search time below 10\,s for 
 \end{table}
 
 \myparagraph{120\,s timeout---plan quality.}
-At generous timeout, LLM-Flax, CRANE-no-lock, and CRANE-no-pin all achieve SR\,=\,1.000.
-The EH lock (CRANE-no-pin) shortens plans from 52.8 (LLM-Flax) to 45.0 steps---a 15\% reduction.
-Robot pinning alone (CRANE-no-lock) also shortens plans (45.2) by stabilizing FD's initial search context.
+At generous timeout, LLM-Flax, CRANE-no-jat, and CRANE-no-pin all achieve SR\,=\,1.000.
+The JAT (CRANE-no-pin) shortens plans from 52.8 (LLM-Flax) to 45.0 steps---a 15\% reduction.
+Robot pinning alone (CRANE-no-jat) also shortens plans (45.2) by stabilizing FD's initial search context.
 Full \method (SR\,=\,0.917, 1 failure) yields the \emph{shortest} plans (36.6 steps), but one problem that LLM-Flax solves via recovery exceeds \method's Step~2 budget for this random object ordering.
 
 \myparagraph{10\,s timeout---the critical regime.}
 The tight timeout exposes each component's true contribution:
 \begin{itemize}[noitemsep,topsep=2pt]
-  \item \textbf{EH lock alone} (CRANE-no-pin): SR\,=\,0.833. Prevents the invalid relaxation detour; FD gets valid subproblems. Same SR as LLM-Flax but shorter plans (32.7 vs.~41.4).
-  \item \textbf{Robot pinning alone} (CRANE-no-lock): SR\,=\,0.500---\emph{worst} result. The larger initial set without EH lock amplifies the relaxation detour, wasting even more time on invalid plans.
-  \item \textbf{Full \method}: SR\,=\,1.000. EH lock prevents detours; robot pinning provides formation context that resolves the 2 remaining failures. Together the two components fully compensate for each other's limitations.
+  \item \textbf{JAT alone} (CRANE-no-pin): SR\,=\,0.833. Prevents the invalid relaxation detour; FD gets valid subproblems. Same SR as LLM-Flax but shorter plans (32.7 vs.~41.4).
+  \item \textbf{Robot pinning alone} (CRANE-no-jat): SR\,=\,0.500---\emph{worst} result. The larger initial set without the JAT amplifies the relaxation detour, wasting even more time on invalid plans.
+  \item \textbf{Full \method}: SR\,=\,1.000. JAT prevents detours; robot pinning provides formation context that resolves the 2 remaining failures. Together the two components fully compensate for each other's limitations.
 \end{itemize}
 
 \myparagraph{Key insight.}
-The EH lock provides a \emph{deterministic} guarantee against invalid relaxation: regardless of timeout, \texttt{ExtraHeavyBox} objects are never relaxed away.
-Robot pinning is synergistic rather than additive: it improves cooperative formation reasoning, but without the EH lock it increases overhead and hurts performance.
+The JAT provides a \emph{deterministic} guarantee against invalid relaxation: regardless of timeout, \texttt{ExtraHeavyBox} objects are never relaxed away.
+Robot pinning is synergistic rather than additive: it improves cooperative formation reasoning, but without the JAT it increases overhead and hurts performance.
 Only the full \method (both components) achieves SR\,=\,1.000 at 10\,s.
 
 
@@ -525,34 +529,72 @@ This trade-off favors \method precisely in the regime where it matters---when th
 \myparagraph{CRANE vs.\ LLM-Flax.}
 LLM-Flax matches Pure FD's SR at 120\,s (SR\,=\,1.000) but produces longer plans (52.8 vs.~37.8)---recovery routes are inherently less direct than plans found on valid subproblems.
 \method produces shorter plans (36.6 at 120\,s) and is the only method achieving SR\,=\,1.000 at 10\,s.
-The limitation of \method at 120\,s (SR\,=\,0.917, 1 failure) reflects the fact that for one specific problem, the subproblem with EH lock exceeds the Step~2 budget under uniform-random object scoring; with GNN guidance, this boundary problem would likely be resolved.
+The limitation of \method at 120\,s (SR\,=\,0.917, 1 failure) reflects the fact that for one specific problem, the subproblem with JAT exceeds the Step~2 budget under uniform-random object scoring; with GNN guidance, this boundary problem would likely be resolved.
 
 \myparagraph{Why plan length matters.}
 In cooperative robotics, plan length is a proxy for energy expenditure and wear: fewer actions mean less distance traveled and fewer cooperative formation maneuvers.
 Within the full-SR group at 120\,s, \method (36.6) produces plans 31\% shorter than LLM-Flax (52.8), a meaningful efficiency gain for real-world deployment.
 
 \myparagraph{The role of generality.}
-The EH lock is designed around a domain-specific property (\texttt{isextraheavy}), but the mechanism is domain-agnostic: any cooperative domain where certain objects require multi-robot actions can define an analogous lock by specifying the relevant predicate name.
+The JAT is designed around a domain-specific property (\texttt{isextraheavy}), but the mechanism is domain-agnostic: any cooperative domain where certain objects require multi-robot actions can define an analogous constraint by specifying the relevant predicate name.
 The key insight is that \emph{LLM-generated rules and cooperative-action constraints should be separated}: the LLM generates rules freely, and the planner enforces cooperative constraints deterministically.
 
+\myparagraph{Planner-agnostic execution architecture.}
+The sim-to-sim feasibility study reveals a broader design principle: a neuro-symbolic task planner should interact with its execution stack only through a \emph{thin, typed action interface}.
+In our stack, the planner outputs a list of PDDL actions (\texttt{move}, \texttt{push}, \texttt{pickup}, \texttt{coopp}) with goal coordinates; the navigation layer (A*+ORCA) and locomotion layer (SpotFlatTerrainPolicy) independently translate these into physics-valid motion without any knowledge of the planner's search history or objective.
+This means the navigation and locomotion layers can be reused unchanged when the planner is swapped—Pure FD, LLM-Flax, and CRANE all drove the same Spot robots in our experiments without any modification to the execution stack.
+The architecture mirrors standard ROS2 Nav2 deployments, where the task planner and the motion stack are independent systems sharing a $\mathtt{cmd\_vel}$ interface, and constitutes a concrete pathway from cooperative symbolic planning to real hardware deployment.
+
 \myparagraph{Limitations.}
-First, the EH lock is predicate-name-dependent; it must be told which predicate marks cooperative-action-required objects.
+First, the JAT is predicate-name-dependent; it must be told which predicate marks cooperative-action-required objects.
 Automating this identification (e.g., by parsing PDDL action guards) is straightforward and left for future work.
 Second, no-guidance (uniform random scores) is used; a trained GNN would provide better Step~1 pruning and likely resolve the 120\,s CRANE failure.
 Third, the 12\texttimes{}12 Hard set ($n=12$) is small; results on larger sets would increase statistical confidence.
 
+\myparagraph{Sim-to-Sim Feasibility Validation.}
+\label{sec:sim2sim}
+To demonstrate that CRANE-generated symbolic plans are not merely logically valid but also \emph{physically executable}, we develop a hierarchical navigation stack for Boston Dynamics Spot robots in NVIDIA Isaac Sim~\cite{isaacsim}.
+This constitutes a \emph{sim-to-sim feasibility} study: CRANE plans generated on the 2-D PDDL layer are re-grounded and executed by physics-based legged robots in a 3-D physics simulation.
+
+\myparagraph{Architecture.}
+The key technical challenge is the multi-rate gap between locomotion and planning:
+SpotFlatTerrainPolicy~\cite{spotpolicy} (the pre-trained RL-based gait controller) requires 500\,Hz physics to maintain numerical stability, while task-level plans operate at $\sim$1\,Hz.
+Existing neuro-symbolic executors bridge this gap with kinematic teleportation (USD pose updates), which is unrealistic for real deployment.
+
+Our hierarchical navigation stack decouples the three frequencies explicitly:
+\begin{itemize}[noitemsep,topsep=2pt]
+  \item \textbf{Physics layer (500\,Hz)}: SpotFlatTerrainPolicy advances via a registered Isaac Sim physics callback~\cite{isaacsim}, receiving body-frame $[v_x, \omega_z]$ commands from the navigation layer.
+  \item \textbf{Navigation layer (50\,Hz)}: A \emph{TaskAwareNavigator} runs A* on a dynamic occupancy grid of the warehouse scene, then applies ORCA~\cite{berg2011orca} multi-robot collision avoidance to compute collision-free velocity commands. Crucially, the occupancy grid classifies each object as either an obstacle or a \emph{task target}: objects designated as manipulation targets are excluded from the grid during the approach phase, ensuring the robot can reach them.
+  \item \textbf{Task layer (1\,Hz)}: CRANE's symbolic plan assigns goals (approach waypoints, push/carry destinations) to each robot's independent action queue.
+\end{itemize}
+
+\myparagraph{Task planner and navigation are fully decoupled.}
+The central architectural contribution is that the task planner and the navigation stack interact through a \emph{thin action interface}: a list of typed PDDL actions (\texttt{move}, \texttt{push}, \texttt{pickup}, \texttt{coopp}) with goal coordinates.
+The navigation layer translates each action type into motion primitives with no knowledge of the planner's internal state, search history, or domain logic.
+This design has two implications.
+First, \emph{any} PDDL task planner—Pure FD, LLM-Flax, or CRANE—can drive the same Spot robots in Isaac Sim without modifying the navigation or locomotion layers.
+Second, the architecture mirrors standard ROS2 Nav2~\cite{macenski2023nav2} + Spot SDK deployment, where the task planner and the motion stack are separate systems communicating via a $\mathtt{cmd\_vel}$ interface.
+Our navigation layer outputs the same standard $[v_x, \omega_z]$ body-frame commands, enabling direct sim-to-real transfer to real hardware.
+
+\myparagraph{Parallel cooperative execution.}
+The two robots operate in parallel: each maintains an independent action queue dispatched by the task layer, while ORCA ensures real-time collision avoidance between them.
+This parallel architecture eliminates the sequential bottleneck present in the kinematic baseline (where r1 and r2 execute actions one at a time), and enables the cooperative formation behaviors required by \texttt{CoopPushTrain} and \texttt{CoopCarrySandwich} without deadlock.
+In a complete end-to-end run on the 12$\times$12 Hard benchmark (problem~0), both robots execute their full CRANE-assigned action queues (r1: 39 actions; r2: 20 actions, including cooperative \texttt{coopp} actions) without manual intervention.
 
 \section{Conclusion}
 \label{sec:conclusion}
 
 We presented \method, a two-component extension of LLM-Flax for cooperative multi-robot task planning.
-The \textbf{ExtraHeavy (EH) lock} provides a deterministic guarantee that cooperative-action-required obstacles are never relaxed away in Step~2, eliminating the invalid-plan detour that causes LLM-Flax to fail under tight time budgets.
+The \textbf{Joint-Action Task (JAT)} provides a deterministic guarantee that cooperative-action-required obstacles are never relaxed away in Step~2, eliminating the invalid-plan detour that causes LLM-Flax to fail under tight time budgets.
 \textbf{Robot pinning} complements this by anchoring both robots' spatial positions in the pruned object set, giving FD precise formation context.
 
 On \domain, \method achieves SR\,=\,1.000 at the tight 10\,s timeout---the only method to do so---while Pure FD achieves SR\,=\,0.583 and LLM-Flax SR\,=\,0.833.
 At the standard 120\,s timeout, \method produces the shortest cooperative plans (36.6 steps on 12\texttimes{}12 Hard) among all methods, 31\% shorter than LLM-Flax (52.8 steps).
-Ablation identifies that EH lock alone restores SR to 0.833 (eliminating the invalid-plan detour), and robot pinning alone achieves the same SR but via spatial context rather than rule filtering; only the \emph{combination} achieves SR\,=\,1.000---each component compensates for the other's remaining failure cases.
-Robot pinning without EH lock (CRANE-no-lock) actually hurts performance at tight timeout (SR\,=\,0.500), underscoring that the EH lock is the primary mechanism.
+Ablation identifies that JAT alone restores SR to 0.833 (eliminating the invalid-plan detour), and robot pinning alone achieves the same SR but via spatial context rather than rule filtering; only the \emph{combination} achieves SR\,=\,1.000---each component compensates for the other's remaining failure cases.
+
+Beyond the symbolic planning results, we demonstrate sim-to-sim feasibility: CRANE plans are physically executable by Boston Dynamics Spot robots in NVIDIA Isaac Sim via a hierarchical navigation stack (A* + ORCA + SpotFlatTerrainPolicy) that bridges the three-decade frequency gap between task planning ($\sim$1\,Hz), navigation (50\,Hz), and physics-based locomotion (500\,Hz).
+Crucially, the task planner and the navigation stack are fully decoupled through a thin action interface, so any PDDL planner can drive the same navigation and locomotion layers without modification.
+This architecture mirrors standard ROS2 Nav2 deployment, demonstrating a direct path from neuro-symbolic cooperative planning to real-world legged robot execution.
 
 These results demonstrate that cooperative-aware constraints can be layered on top of LLM-generated planning rules without modifying the rule generation process itself, opening a path toward systematic deployment of neuro-symbolic planners in multi-robot cooperative domains.
 

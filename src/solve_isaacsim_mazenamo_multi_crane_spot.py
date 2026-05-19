@@ -6,7 +6,7 @@ kinematic robot-dog primitive controller. This is a concept-validation baseline,
 not a physically valid Spot gait/contact controller.
 
 Usage:
-    /isaac-sim/python.sh src/solve_isaacsim_mazenamo_multi_crane_codex.py \
+    /isaac-sim/python.sh src/solve_isaacsim_mazenamo_multi_crane_spot.py \
         --size 12 --problem_idx 0 --headless --max-actions 20
 """
 
@@ -51,18 +51,22 @@ _parser.add_argument("--use-original-pddl", action="store_true",
                      help="Solve the existing CRANE/PDDL problem directly instead of rebuilding PDDL from stage geometry")
 _parser.add_argument("--plan-file", type=str, default="",
                      help="Optional saved text plan to execute instead of invoking a planner")
+_parser.add_argument("--rl-mode", action="store_true", dest="rl_mode",
+                     help="Use pre-trained RSL-RL locomotion policy instead of kinematic control")
+_parser.add_argument("--rl-checkpoint", type=str, default="", dest="rl_checkpoint",
+                     help="Path to RSL-RL checkpoint .pt (auto-detected from --embodiment if empty)")
 _args = _parser.parse_args()
 
 simulation_app = SimulationApp({
     "headless": _args.headless,
-    "renderer": "RayTracedLighting",
+    "renderer": "RayTracedLighting",   # PathTracing causes RTX/PhysX mutex crash; RayTracedLighting is stable
 })
 
 
 import omni.usd
 import pddlgym
 from pddlgym.structs import LiteralConjunction
-from isaacsim.core.api import SimulationContext
+from isaacsim.core.api import SimulationContext, World
 from isaacsim.core.utils.stage import open_stage
 from isaacsim.core.utils.viewports import set_camera_view
 from pxr import Gf, UsdLux
@@ -83,8 +87,9 @@ from my_utils.isaacsim_utils import (
     link_multi_pddl_file_to_pddlgym,
     sample_additional_positions,
 )
-from my_utils.isaacsim_utils_codex import (
+from my_utils.isaacsim_utils_spot import (
     CodexMultiRobotDogController,
+    RLMultiRobotDogController,
     find_robot_prim,
     normalize_robot_object_names,
 )
@@ -109,7 +114,7 @@ def _grid_pos_dict(size):
 
 def _stage_obj2grid_pos(stage, size):
     """Map root-level stage prims to original PDDL p{idx} grid cells."""
-    from my_utils.isaacsim_utils_codex import get_prim_world_position
+    from my_utils.isaacsim_utils_spot import get_prim_world_position
 
     out = {}
     for prim in stage.Traverse():
@@ -198,37 +203,118 @@ def _ensure_lights(stage):
 
 
 def _setup_camera(size, pos_dict):
-    from isaacsim.sensors.camera import Camera
+    """Create a top-down overview camera and attach a Replicator RGB annotator.
+
+    Capture strategy: switch the ACTIVE VIEWPORT to our overview camera so
+    that world.step(render=True) drives the annotator directly, without
+    requiring rep.orchestrator.step() calls that are unreliable alongside
+    500 Hz physics callbacks.
+
+    Camera height: with default ~60° hFOV and 1920×1080 (vFOV ≈ 36°),
+    the vertical coverage at height h is h * tan(18°) ≈ h * 0.32 each side.
+    For a (size*2)-metre scene we need h ≥ size*2 / (2*0.32) ≈ size*3.1.
+    We use size*3.5 (≥42 m) to give a comfortable 10% margin.
+
+    Returns (render_product, rgb_annotator).
+    """
+    import omni.replicator.core as rep
+    from pxr import UsdGeom, Gf
+    import omni.usd
 
     xs = [v[0] for v in pos_dict.values()]
     ys = [v[1] for v in pos_dict.values()]
-    cx = sum(xs) / max(len(xs), 1)
-    cy = sum(ys) / max(len(ys), 1)
-    camera_dis = 1.24 * max(1.0, size / 10.0)
-    eye = [cx - 2 * camera_dis, cy - 14 * camera_dis, 16 * camera_dis]
+    # Use min/max midpoint: object positions cluster in task areas, but the grid
+    # is symmetric around (0,0). Average would be biased; midpoint is not.
+    cx = (min(xs) + max(xs)) / 2 if xs else 0.0
+    cy = (min(ys) + max(ys)) / 2 if ys else 0.0
+
+    # Grid spans ±(size/2 * UNIT_SIZE). Add 15% margin for walls.
+    from my_utils.isaacsim_utils import UNIT_SIZE as _UNIT
+    half_extent = size / 2 * _UNIT * 1.15
+    # height h so that h*tan(30°) ≥ half_extent  →  h ≥ half_extent / tan(30°)
+    import math as _math
+    height = max(half_extent / _math.tan(_math.radians(30)), 20.0)
+    eye    = [cx, cy, height]
     target = [cx, cy, 0.0]
-    set_camera_view(eye=eye, target=target,
-                    camera_prim_path="/OmniverseKit_Persp")
-    cam = Camera(
-        prim_path="/World/Camera_Codex",
-        frequency=20,
-        resolution=(1920, 1080),
-    )
-    cam.initialize()
-    set_camera_view(eye=eye, target=target,
-                    camera_prim_path="/World/Camera_Codex")
-    return cam
+
+    # Create USD camera prim
+    stage = omni.usd.get_context().get_stage()
+    cam_path = "/World/Camera_Overview"
+    cam_prim = UsdGeom.Camera.Define(stage, cam_path)
+    cam_prim.GetClippingRangeAttr().Set(Gf.Vec2f(0.1, 10000.0))
+    set_camera_view(eye=eye, target=target, camera_prim_path=cam_path)
+
+    # Switch the active viewport to our camera so world.step(render=True)
+    # renders OUR camera every frame. Attach the annotator to the viewport's
+    # render product — data is always current after world.step(render=True).
+    # Switch active viewport to our camera so world.step(render=True) drives it.
+    # Also create an explicit 1920×1080 render product to guarantee resolution
+    # independent of the virtual display DPI scaling.
+    try:
+        from omni.kit.viewport.utility import get_active_viewport
+        viewport = get_active_viewport()
+        if viewport is not None:
+            viewport.camera_path = cam_path
+            try:
+                viewport.set_resolution(1920, 1080)
+            except Exception:
+                pass
+    except Exception as e:
+        print(f"[Camera] Viewport switch failed ({e})", flush=True)
+
+    # Always create a direct render product at the target resolution.
+    # world.step(render=True) updates all render products in Isaac Sim 4.x.
+    rp = rep.create.render_product(cam_path, (1920, 1080))
+    print(f"[Camera] render product 1920×1080 on {cam_path}", flush=True)
+
+    # DiffuseAlbedo is a G-buffer output — bypasses the RTX denoiser entirely.
+    # This prevents the 500 Hz physics dirty-flag resets from zeroing the frame.
+    rgb_annot = rep.AnnotatorRegistry.get_annotator("DiffuseAlbedo", device="cpu")
+    rgb_annot.attach([rp])
+    print(f"[Camera] annotator=DiffuseAlbedo height={height:.1f}m eye=({cx:.1f},{cy:.1f},{height:.1f})", flush=True)
+    return rp, rgb_annot
 
 
-def _camera_rgb(cam):
-    rgb = cam.get_rgb()
-    if rgb is None:
-        rgba = cam.get_rgba()
-        if rgba is not None and getattr(rgba, "shape", (0,))[0] > 0:
-            rgb = rgba[:, :, :3]
-    if rgb is not None and hasattr(rgb, "numpy"):
-        rgb = rgb.numpy()
-    return rgb
+def _camera_rgb(cam_tuple):
+    """Fetch the latest frame from the DiffuseAlbedo G-buffer annotator."""
+    _, rgb_annot = cam_tuple
+    data = rgb_annot.get_data()
+    if data is None:
+        return None
+    if hasattr(data, "numpy"):
+        data = data.numpy()
+    # DiffuseAlbedo returns float32 in [0, 1]; convert to uint8 for imageio
+    if data.dtype != np.uint8:
+        data = (np.clip(data, 0.0, 1.0) * 255.0).astype(np.uint8)
+    if data.ndim == 3 and data.shape[2] == 4:
+        return data[:, :, :3]
+    return data
+
+
+def _apply_rtx_no_accumulation():
+    """Force synchronous rendering so annotator always gets a complete frame.
+
+    Root cause of black frames: world.step(render=True) QUEUES the render
+    asynchronously; get_data() then reads a still-zeroed GPU buffer before the
+    render finishes.  The replicator orchestrator fixes this by setting
+    /app/asyncRendering=False before every capture (orchestrator.py:570).
+    We apply the same fix permanently so all world.step(render=True) calls block
+    until the render is fully committed to the annotator buffer.
+    """
+    try:
+        import carb
+        s = carb.settings.get_settings()
+        s.set_bool("/app/asyncRendering", False)              # synchronous render (key fix)
+        s.set_bool("/app/asyncRenderingLowLatency", False)
+        s.set("/rtx/post/aa/op", 0)                          # disable temporal AA
+        s.set("/rtx/directIllumination/samplesPerPixel", 1)  # 1 SPP, fast render
+        s.set_bool("/rtx/ecoMode/enabled", False)
+        # Force viewport to 1920×1080 so world.step(render=True) renders at full res
+        s.set("/app/renderer/resolution/width", 1920)
+        s.set("/app/renderer/resolution/height", 1080)
+        print("[Camera] asyncRendering=False, RTL 1-SPP, viewport 1920×1080", flush=True)
+    except Exception as e:
+        print(f"[Camera] RTX settings unavailable: {e}", flush=True)
 
 
 def _read_initial_dirs(size, problem_idx):
@@ -318,7 +404,7 @@ def main():
         raise FileNotFoundError(
             "USD not found. Tried:\n"
             + "\n".join(f"  - {p}" for p in candidates)
-            + "\nGenerate robot-dog scenes with generate_isaacsim_mazenamo_multi_robotdog_codex.py."
+            + "\nGenerate robot-dog scenes with generate_isaacsim_mazenamo_multi_robotdog_spot.py."
         )
 
     print(f"Loading USD: {usd_path}", flush=True)
@@ -337,11 +423,23 @@ def main():
     print(f"Robots: {r1_prim.GetPath()} and {r2_prim.GetPath()}", flush=True)
 
     sim = None
+    world = None
     render_timeline = _args.no_physics and not _args.no_video
     if not _args.no_physics or render_timeline:
-        sim = SimulationContext()
-        sim.reset()
-        sim.play()
+        # SpotFlatTerrainPolicy PD gains are tuned for 500 Hz physics.
+        # At lower rates the constraint solver diverges and Spot falls immediately.
+        # rendering_dt=1/50 → Isaac Sim runs 10 physics substeps per render frame.
+        #
+        # RL mode uses World API so World.add_physics_callback() fires forward() at
+        # 500 Hz. SimulationContext.add_physics_callback() does NOT fire within
+        # simulation_app.update(); World.step(render=True) triggers it correctly.
+        if _args.rl_mode:
+            world = World(physics_dt=1.0 / 500.0, rendering_dt=1.0 / 50.0)
+            world.reset()  # resets physics and starts playing
+        else:
+            sim = SimulationContext()
+            sim.reset()
+            sim.play()
         if render_timeline:
             print(
                 "Physics controller disabled, but timeline enabled for camera capture",
@@ -352,7 +450,7 @@ def main():
 
     r = 0.5 * UNIT_SIZE
     r1_dir, r2_dir = _read_initial_dirs(_args.size, _args.problem_idx)
-    tmp_pddl = os.path.join(assets_root_path, "namo_multi_problem_codex.pddl")
+    tmp_pddl = os.path.join(assets_root_path, "namo_multi_problem_spot.pddl")
     original_pddl = os.path.join(
         _ROOT, "pddlgym", "pddl", f"mazenamo_multi_{_args.size}x{_args.size}",
         f"multi_problem_{_args.problem_idx}.pddl",
@@ -398,28 +496,78 @@ def main():
 
     out_plan = os.path.join(
         assets_root_path,
-        f"crane_multi_{_args.size}x{_args.size}_{_args.problem_idx}_codex_actions.json",
+        f"crane_multi_{_args.size}x{_args.size}_{_args.problem_idx}_spot_actions.json",
     )
     with open(out_plan, "w") as f:
         json.dump([{k: str(v) for k, v in a.items()} for a in action_list], f, indent=2)
     print(f"Action trace saved: {out_plan}", flush=True)
 
-    controller = CodexMultiRobotDogController(
-        stage, r1_prim, r2_prim, speed_mps=_args.speed,
-        manage_physics=not _args.no_physics,
-    )
+    if _args.rl_mode:
+        # Resolve checkpoint path automatically if not specified
+        ckpt = _args.rl_checkpoint
+        if not ckpt:
+            robot_type = "anymal" if "anymal" in usd_path.lower() else "spot"
+            ckpt_name = f"{'anymal_c' if robot_type == 'anymal' else 'spot'}_flat_rsl_rl.pt"
+            ckpt = os.path.join(_ROOT, "model", "locomotion", ckpt_name)
+        robot_type = "anymal" if "anymal" in usd_path.lower() else "spot"
+        print(f"RL mode: robot_type={robot_type} checkpoint={ckpt}", flush=True)
+
+        # Compute world bounds for TaskAwareNavigator occupancy grid
+        if pos_dict:
+            all_xy = [(float(v[0]), float(v[1])) for v in pos_dict.values()]
+            margin = 3.0
+            wb = (
+                (min(x for x, _ in all_xy) - margin, min(y for _, y in all_xy) - margin),
+                (max(x for x, _ in all_xy) + margin, max(y for _, y in all_xy) + margin),
+            )
+        else:
+            wb = ((-20.0, -20.0), (20.0, 20.0))
+        print(f"Navigator world bounds: {wb}", flush=True)
+
+        controller = RLMultiRobotDogController(
+            stage, r1_prim, r2_prim,
+            r1_checkpoint=ckpt, r2_checkpoint=ckpt,
+            robot_type=robot_type,
+            manage_physics=not _args.no_physics,
+            world_bounds=wb,
+        )
+        # Must initialize after world.reset() so articulation handles are valid.
+        # Then register World physics callback so forward() runs at 500 Hz on every
+        # physics substep (10x per render frame). SimulationContext callbacks do NOT
+        # fire within simulation_app.update() — World.step(render=True) is required.
+        controller.initialize()
+        controller.register_physics_callback(world)
+        # Stabilize: let the 500 Hz physics callback hold Spot in standing pose.
+        # 600 render frames × 10 physics substeps = 6000 policy steps at 500 Hz.
+        # Extra frames give the policy time to recover from any initial-pose mismatch.
+        print("[SpotPolicy] Stabilizing Spot (600 render frames @ 500 Hz physics)...",
+              flush=True)
+        for _ in range(600):
+            world.step(render=True)          # fires physics CB 10x at 500 Hz
+            controller.stabilize_step()      # sets zero velocity command
+        print("[SpotPolicy] Stabilization complete.", flush=True)
+        controller.load_actions(action_list)
+    else:
+        controller = CodexMultiRobotDogController(
+            stage, r1_prim, r2_prim, speed_mps=_args.speed,
+            manage_physics=not _args.no_physics,
+        )
     cam = None
     writer = None
     frames = 0
     video_path = os.path.join(
         assets_root_path,
-        f"crane_multi_{_args.size}x{_args.size}_{_args.problem_idx}_codex.mp4",
+        f"crane_multi_{_args.size}x{_args.size}_{_args.problem_idx}_spot.mp4",
     )
     if not _args.no_video:
+        _apply_rtx_no_accumulation()
         cam = _setup_camera(_args.size, pos_dict)
         print("Warming up renderer (120 frames)...", flush=True)
         for _ in range(120):
-            simulation_app.update()
+            if _args.rl_mode and world is not None:
+                world.step(render=True)
+            else:
+                simulation_app.update()
 
         diag = _camera_rgb(cam)
         if diag is None:
@@ -427,7 +575,7 @@ def main():
         else:
             diag_path = os.path.join(
                 assets_root_path,
-                f"crane_multi_{_args.size}x{_args.size}_{_args.problem_idx}_codex_diag.png",
+                f"crane_multi_{_args.size}x{_args.size}_{_args.problem_idx}_spot_diag.png",
             )
             imageio.imwrite(diag_path, diag.astype("uint8"))
             print(
@@ -448,32 +596,60 @@ def main():
     limit = _args.max_actions if _args.max_actions > 0 else len(action_list)
     frame_count = 0
     print(f"Executing Codex path: limit={limit}", flush=True)
-    while controller.action_idx < min(limit, len(action_list)):
-        simulation_app.update()
-        if sim is not None and not sim._timeline.is_playing():
-            continue
+
+    def _rl_done(ctrl):
+        """All per-robot queues consumed and both robots idle."""
+        return (ctrl._r1_ptr >= len(ctrl._r1_queue) and
+                ctrl._r2_ptr >= len(ctrl._r2_queue) and
+                not ctrl._coop_queue and
+                ctrl._coop_action is None and
+                ctrl.r1.is_idle and ctrl.r2.is_idle)
+
+    def _loop_active(ctrl):
+        if _args.rl_mode:
+            return not _rl_done(ctrl)
+        return ctrl.action_idx < min(limit, len(action_list))
+
+    while _loop_active(controller):
+        if _args.rl_mode and world is not None:
+            world.step(render=True)
+        else:
+            simulation_app.update()
+            if sim is not None and not sim._timeline.is_playing():
+                continue
 
         if writer is not None and frame_count % max(_args.video_stride, 1) == 0:
             rgb = _camera_rgb(cam)
-            if rgb is not None and rgb.shape[0] > 0:
+            if rgb is not None and rgb.shape[0] > 0 and float(np.mean(rgb)) >= 5.0:
                 writer.append_data(rgb.astype("uint8"))
                 frames += 1
 
         controller.step(action_list)
         if frame_count % 60 == 0:
-            action = action_list[min(controller.action_idx, len(action_list) - 1)]
-            print(
-                f"  frame={frame_count:5d} frames={frames} "
-                f"idx={controller.action_idx}/{limit} action={action['action_name']}",
-                flush=True,
-            )
+            if _args.rl_mode:
+                print(
+                    f"  frame={frame_count:5d} frames={frames} "
+                    f"r1:{controller._r1_ptr}/{len(controller._r1_queue)} "
+                    f"r2:{controller._r2_ptr}/{len(controller._r2_queue)} "
+                    f"dispatched={controller.action_idx}",
+                    flush=True,
+                )
+            else:
+                action = action_list[min(controller.action_idx, len(action_list) - 1)]
+                print(
+                    f"  frame={frame_count:5d} frames={frames} "
+                    f"idx={controller.action_idx}/{limit} action={action['action_name']}",
+                    flush=True,
+                )
         frame_count += 1
 
     print(
         f"Execution finished: idx={controller.action_idx}/{min(limit, len(action_list))}",
         flush=True,
     )
-    if sim is not None:
+    if _args.rl_mode and world is not None:
+        world.pause()
+    elif sim is not None:
         sim.pause()
     if writer is not None:
         writer.close()
