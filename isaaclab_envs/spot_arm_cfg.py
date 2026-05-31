@@ -40,14 +40,14 @@ SPOT_ARM_CFG = ArticulationCfg(
             "f[rl]_hy": 0.9,
             "h[rl]_hy": 1.1,
             ".*_kn": -1.5,
-            # arm — tucked/folded default pose
-            "arm_sh0": 0.0,
-            "arm_sh1": -3.14,
-            "arm_el0": 3.14,
-            "arm_el1": 0.0,
-            "arm_wr0": 0.0,
-            "arm_wr1": 0.0,
-            "arm_f1x": 0.0,  # gripper open
+            # arm — tucked/folded default pose (joint prefix is "arm0_")
+            "arm0_sh0": 0.0,
+            "arm0_sh1": -3.14,
+            "arm0_el0": 3.14,
+            "arm0_el1": 0.0,
+            "arm0_wr0": 0.0,
+            "arm0_wr1": 0.0,
+            "arm0_f1x": 0.0,  # gripper open
         },
         joint_vel={".*": 0.0},
     ),
@@ -69,23 +69,23 @@ SPOT_ARM_CFG = ArticulationCfg(
             min_delay=0,
             max_delay=4,
         ),
-        # arm shoulder + elbow — stiff position control
+        # arm shoulder + elbow — stiff position control (prefix: arm0_)
         "spot_arm_sh": ImplicitActuatorCfg(
-            joint_names_expr=["arm_sh0", "arm_sh1", "arm_el0", "arm_el1"],
+            joint_names_expr=["arm0_sh0", "arm0_sh1", "arm0_el0", "arm0_el1"],
             effort_limit=56.0,
             stiffness=80.0,
             damping=4.0,
         ),
         # wrist — lighter
         "spot_arm_wr": ImplicitActuatorCfg(
-            joint_names_expr=["arm_wr0", "arm_wr1"],
+            joint_names_expr=["arm0_wr0", "arm0_wr1"],
             effort_limit=10.0,
             stiffness=40.0,
             damping=2.0,
         ),
         # gripper
         "spot_gripper": ImplicitActuatorCfg(
-            joint_names_expr=["arm_f1x"],
+            joint_names_expr=["arm0_f1x"],
             effort_limit=10.0,
             stiffness=20.0,
             damping=1.0,

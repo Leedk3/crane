@@ -23,12 +23,12 @@ from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 
+import isaaclab.envs.mdp as base_mdp
 import isaaclab_tasks.manager_based.locomotion.velocity.mdp as loco_mdp
+import isaaclab_tasks.manager_based.locomotion.velocity.config.spot.mdp as spot_mdp
 
-import sys, os
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-import mdp as crane_mdp
-from spot_arm_cfg import SPOT_ARM_CFG
+from isaaclab_envs import mdp as crane_mdp
+from isaaclab_envs.spot_arm_cfg import SPOT_ARM_CFG
 
 
 # ---------------------------------------------------------------------------
@@ -172,37 +172,70 @@ class EventsCfg:
 
 @configclass
 class RewardsCfg:
-    # task rewards
+    # ---- survival reward — must dominate positioning to prevent rushing ----
+    alive = RewTerm(func=base_mdp.is_alive, weight=2.0)
+    # ---- locomotion rewards ----
+    air_time = RewTerm(
+        func=crane_mdp.feet_air_time_reward,
+        weight=2.0,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*lleg"),
+            "mode_time": 0.3,
+            "velocity_threshold": 0.0,  # reward foot lift at any speed to break standing plateau
+        },
+    )
+    gait = RewTerm(
+        func=crane_mdp.gait_trot_reward,
+        weight=3.0,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces"),
+            "std": 0.1,
+            "max_err": 0.2,
+            "velocity_threshold": 0.0,  # reward trot pattern at any speed
+            "synced_feet_pair_names": (("fl_lleg", "hr_lleg"), ("fr_lleg", "hl_lleg")),
+        },
+    )
+    # ---- task rewards ----
     box_at_target = RewTerm(
         func=crane_mdp.object_to_target_distance,
-        weight=5.0,
+        weight=6.0,
         params={"std": 0.3},
     )
     box_moving_toward_target = RewTerm(
         func=crane_mdp.object_moving_toward_target,
-        weight=1.0,
+        weight=3.0,
     )
     robot_behind_box = RewTerm(
         func=crane_mdp.robot_behind_object,
         weight=2.0,
-        params={"std": 0.5},
+        params={"std": 2.0},
     )
-    # locomotion regularization
+    # ---- locomotion penalties ----
     base_orientation = RewTerm(
-        func=loco_mdp.flat_orientation_l2,
+        func=spot_mdp.base_orientation_penalty,
+        weight=-3.0,
+        params={"asset_cfg": SceneEntityCfg("robot")},
+    )
+    base_motion = RewTerm(
+        func=spot_mdp.base_motion_penalty,
         weight=-2.0,
         params={"asset_cfg": SceneEntityCfg("robot")},
     )
     joint_torques = RewTerm(
-        func=loco_mdp.joint_torques_l2,
-        weight=-1e-4,
+        func=spot_mdp.joint_torques_penalty,
+        weight=-5e-4,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*_h[xy]", ".*_kn"])},
     )
-    joint_accel = RewTerm(
-        func=loco_mdp.joint_acc_l2,
-        weight=-2.5e-7,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*_h[xy]", ".*_kn"])},
+    foot_slip = RewTerm(
+        func=spot_mdp.foot_slip_penalty,
+        weight=-0.5,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=".*lleg"),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*lleg"),
+            "threshold": 1.0,
+        },
     )
+    action_smoothness = RewTerm(func=spot_mdp.action_smoothness_penalty, weight=-1.0)
     action_rate = RewTerm(func=loco_mdp.action_rate_l2, weight=-0.01)
 
 
@@ -211,7 +244,12 @@ class TerminationsCfg:
     time_out = DoneTerm(func=loco_mdp.time_out, time_out=True)
     robot_fall = DoneTerm(
         func=loco_mdp.illegal_contact,
-        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=["body", ".*leg"]), "threshold": 1.0},
+        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=[".*uleg"]), "threshold": 500.0},
+    )
+    # catch "lying flat" local minimum: Spot base > 0.5m standing, < 0.25m = definitely fallen
+    robot_tipped = DoneTerm(
+        func=base_mdp.root_height_below_minimum,
+        params={"minimum_height": 0.25, "asset_cfg": SceneEntityCfg("robot")},
     )
     object_out_of_bounds = DoneTerm(
         func=crane_mdp.object_too_far_from_target,
@@ -254,3 +292,53 @@ class SpotArmPushEnvCfg_PLAY(SpotArmPushEnvCfg):
         self.scene.num_envs = 16
         self.scene.env_spacing = 6.0
         self.observations.policy.enable_corruption = False
+
+
+@configclass
+class TerminationsCfg_TQC:
+    """Terminations for TQC off-policy training.
+
+    Hard robot-fall/tipped terminations are removed because on the first physics
+    step after a reset, contact sensors fire spuriously (initialization artifact),
+    causing ep_len=1 for every episode.  The replay buffer fills with pure-death
+    transitions and TQC never learns.  Instead, falling is penalised through the
+    reward structure (heavier orientation + fall-penalty reward terms).
+    """
+    time_out = DoneTerm(func=loco_mdp.time_out, time_out=True)
+    object_out_of_bounds = DoneTerm(
+        func=crane_mdp.object_too_far_from_target,
+        params={"max_dist": 6.0},
+    )
+
+
+@configclass
+class RewardsCfg_TQC(RewardsCfg):
+    """Rewards for TQC: stronger orientation/motion penalties replace hard terminations."""
+    # Crank up base_orientation so the robot strongly avoids tipping — replaces robot_tipped
+    base_orientation = RewTerm(
+        func=spot_mdp.base_orientation_penalty,
+        weight=-10.0,
+        params={"asset_cfg": SceneEntityCfg("robot")},
+    )
+
+
+class SpotArmPushEnvCfg_TQC(SpotArmPushEnvCfg):
+    """Push env variant for TQC (off-policy) training.
+
+    Removes hard robot-fall/tipped terminations that cause ep_len=1 from physics
+    initialisation artifacts (contact sensor history carries over through reset →
+    spurious 500N force on uleg → robot_fall fires on step 1).
+    Replaces them with stronger reward penalties so TQC can collect multi-step
+    trajectories and build a useful replay buffer.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        # Replace terminations: remove robot_fall/robot_tipped, keep only time_out + oob
+        self.terminations = TerminationsCfg_TQC()
+        # Strengthen orientation penalty to substitute for the removed hard terminations
+        self.rewards.base_orientation = RewTerm(
+            func=spot_mdp.base_orientation_penalty,
+            weight=-10.0,
+            params={"asset_cfg": SceneEntityCfg("robot")},
+        )

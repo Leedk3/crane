@@ -59,11 +59,15 @@ from rsl_rl.runners import OnPolicyRunner
 from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.utils.dict import print_dict
 from isaaclab.utils.io import dump_yaml
-from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+import importlib.metadata as metadata
+from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 
-# register CRANE envs
-sys.path.insert(0, os.path.dirname(__file__))
+# register CRANE envs (package installed via: ./isaaclab.sh -p -m pip install -e /root/crane)
+import sys as _sys
+_sys.path.insert(0, "/root/crane")
 import isaaclab_envs  # noqa: F401 — triggers gym.register() for all CRANE tasks
+
+RSL_RL_VERSION = metadata.version("rsl-rl-lib")
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
@@ -101,6 +105,9 @@ def main():
     os.makedirs(log_root, exist_ok=True)
     log_dir = os.path.join(log_root, datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
     print(f"[CRANE] Logging to: {log_dir}")
+
+    # normalize config across rsl-rl versions
+    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, RSL_RL_VERSION)
 
     # build env
     env = gym.make(args_cli.task, cfg=env_cfg_obj, render_mode="rgb_array" if args_cli.video else None)

@@ -24,12 +24,11 @@ from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 
+import isaaclab.envs.mdp as base_mdp
 import isaaclab_tasks.manager_based.locomotion.velocity.mdp as loco_mdp
 
-import sys, os
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-import mdp as crane_mdp
-from spot_arm_cfg import SPOT_ARM_CFG
+from isaaclab_envs import mdp as crane_mdp
+from isaaclab_envs.spot_arm_cfg import SPOT_ARM_CFG
 
 
 # ---------------------------------------------------------------------------
@@ -98,9 +97,15 @@ class CoopPushSceneCfg(InteractiveSceneCfg):
 
 @configclass
 class ActionsCfg:
-    """Leg control only — arm tucked for push task."""
+    """Leg control for both ego and partner (centralized 24-dim action space)."""
     joint_pos = loco_mdp.JointPositionActionCfg(
         asset_name="robot",
+        joint_names=[".*_h[xy]", ".*_kn"],
+        scale=0.2,
+        use_default_offset=True,
+    )
+    partner_joint_pos = loco_mdp.JointPositionActionCfg(
+        asset_name="partner",
         joint_names=[".*_h[xy]", ".*_kn"],
         scale=0.2,
         use_default_offset=True,
@@ -122,10 +127,19 @@ class ObservationsCfg:
         object_pos = ObsTerm(func=crane_mdp.object_position_in_robot_root_frame)
         object_vel = ObsTerm(func=crane_mdp.object_velocity_in_robot_root_frame)
         target_pos = ObsTerm(func=crane_mdp.target_position_in_robot_root_frame)
-        # partner state (enables coordination)
+        # partner state — relative position/velocity of partner in ego frame
         partner_state = ObsTerm(
             func=crane_mdp.partner_robot_state,
             params={"ego_cfg": SceneEntityCfg("robot"), "partner_cfg": SceneEntityCfg("partner")},
+        )
+        # partner proprioception — needed for the policy to control partner joints
+        partner_joint_pos = ObsTerm(
+            func=loco_mdp.joint_pos_rel,
+            params={"asset_cfg": SceneEntityCfg("partner", joint_names=[".*_h[xy]", ".*_kn"])},
+        )
+        partner_joint_vel = ObsTerm(
+            func=loco_mdp.joint_vel_rel,
+            params={"asset_cfg": SceneEntityCfg("partner", joint_names=[".*_h[xy]", ".*_kn"])},
         )
 
         def __post_init__(self):
@@ -177,33 +191,64 @@ class EventsCfg:
 
 @configclass
 class RewardsCfg:
-    # shared task reward
+    # ── survival signal so the robot doesn't fall immediately ─────────────
+    alive = RewTerm(func=base_mdp.is_alive, weight=2.0)
+
+    # ── task rewards ───────────────────────────────────────────────────────
     box_at_target = RewTerm(
         func=crane_mdp.coop_object_to_target_distance,
-        weight=5.0,
+        weight=6.0,
         params={"std": 0.4},
     )
-    box_moving = RewTerm(
-        func=crane_mdp.object_moving_toward_target,
-        weight=2.0,
+    # box movement reward — fires when BOTH robots are within proximity of box
+    box_moving_coop = RewTerm(
+        func=crane_mdp.synchronized_box_push,
+        weight=5.0,
+        params={"proximity": 2.0},
     )
+    # both robots near box simultaneously — guides robots to stay near box together
+    both_in_position = RewTerm(
+        func=crane_mdp.both_robots_in_position,
+        weight=2.0,
+        params={"proximity": 2.0},
+    )
+    # positioning rewards — std=2.0 gives gradient from 5m away (was 0.6, too local)
     robot_behind_box = RewTerm(
         func=crane_mdp.robot_behind_object,
         weight=1.5,
-        params={"std": 0.6},
+        params={"std": 2.0},
     )
-    # regularization
+    partner_behind_box = RewTerm(
+        func=crane_mdp.partner_behind_object,
+        weight=1.5,
+        params={"std": 2.0},
+    )
+    # ── locomotion regularization ──────────────────────────────────────────
+    air_time = RewTerm(
+        func=crane_mdp.feet_air_time_reward,
+        weight=3.0,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*lleg"),
+                "mode_time": 0.3, "velocity_threshold": 0.0},
+    )
     base_orientation = RewTerm(func=loco_mdp.flat_orientation_l2, weight=-2.0, params={"asset_cfg": SceneEntityCfg("robot")})
+    partner_orientation = RewTerm(func=loco_mdp.flat_orientation_l2, weight=-2.0, params={"asset_cfg": SceneEntityCfg("partner")})
     joint_torques = RewTerm(func=loco_mdp.joint_torques_l2, weight=-1e-4, params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*_h[xy]", ".*_kn"])})
+    partner_torques = RewTerm(func=loco_mdp.joint_torques_l2, weight=-1e-4, params={"asset_cfg": SceneEntityCfg("partner", joint_names=[".*_h[xy]", ".*_kn"])})
     action_rate = RewTerm(func=loco_mdp.action_rate_l2, weight=-0.01)
 
 
 @configclass
 class TerminationsCfg:
     time_out = DoneTerm(func=loco_mdp.time_out, time_out=True)
+    # Only ego robot fall ends the episode — partner fall is handled via reward penalty
+    # (removing partner termination lets ego learn to stand before coop behavior emerges)
     robot_fall = DoneTerm(
         func=loco_mdp.illegal_contact,
-        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=["body", ".*leg"]), "threshold": 1.0},
+        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=[".*uleg"]), "threshold": 500.0},
+    )
+    robot_tipped = DoneTerm(
+        func=base_mdp.root_height_below_minimum,
+        params={"minimum_height": 0.25, "asset_cfg": SceneEntityCfg("robot")},
     )
     object_out = DoneTerm(
         func=crane_mdp.object_too_far_from_target,

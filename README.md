@@ -754,47 +754,74 @@ isaaclab_envs/
 
 ### Docker execution
 
-Isaac Lab must run inside the `crane_run32` Docker container (Isaac Sim requires CUDA + container drivers; `isaaclab` is not installed in the host environment).
+Isaac Lab must run inside Docker (Isaac Sim requires CUDA + container drivers; `isaaclab` is not installed on the host).
+
+**Containers**: `crane_run32` (Push / TQC), `crane_run33` (CoopPush)
+**Mount**: `~/crane` → `/root/crane` inside both containers
+
+#### TQC training (preferred)
+
+TQC avoids the PPO entropy-collapse failure mode seen in early experiments.
+Key v5 settings: `ent_coef=0.01` (fixed), `gradient_steps=4`, `top_quantiles_to_drop_per_net=1`.
 
 ```bash
-# Push task — 4096 parallel envs
-docker exec -it crane_run32 bash -c "
+# 1. Start container
+docker start crane_run32
+
+# 2. Launch in background, stream log to host file
+docker exec -d crane_run32 bash -c "
   cd /workspace/isaaclab && \
-  ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
+  ./isaaclab.sh -p /root/crane/isaaclab_envs/train_tqc.py \
     --task Isaac-CRANE-SpotArm-Push-v0 \
-    --num_envs 4096 \
-    --headless
+    --num_envs 128 --headless --device cuda:0 \
+  2>&1 | tee /root/crane/logs/push_tqc_v5.log
 "
 
-# Pick and Place
-docker exec -it crane_run32 bash -c "
+# 3. Monitor from host
+tail -f ~/crane/logs/push_tqc_v5.log
+grep "ep_rew_mean" ~/crane/logs/push_tqc_v5.log | tail -20
+```
+
+#### PPO training (RSL-RL)
+
+```bash
+# Push — crane_run32, 4096 envs
+docker start crane_run32
+docker exec -d crane_run32 bash -c "
   cd /workspace/isaaclab && \
   ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
-    --task Isaac-CRANE-SpotArm-PickPlace-v0 \
-    --num_envs 2048 \
-    --headless
+    --task Isaac-CRANE-SpotArm-Push-v0 --num_envs 4096 --headless \
+  2>&1 | tee /root/crane/logs/push_train_v9.log
 "
 
-# Cooperative Push
-docker exec -it crane_run32 bash -c "
+# CoopPush — crane_run33, 2048 envs
+docker start crane_run33
+docker exec -d crane_run33 bash -c "
   cd /workspace/isaaclab && \
   ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
-    --task Isaac-CRANE-SpotArm-CoopPush-v0 \
-    --num_envs 2048 \
-    --headless
+    --task Isaac-CRANE-SpotArm-CoopPush-v0 --num_envs 2048 --headless \
+  2>&1 | tee /root/crane/logs/coop_push_train_v9.log
+"
+
+# PickPlace — crane_run32, 2048 envs
+docker exec -d crane_run32 bash -c "
+  cd /workspace/isaaclab && \
+  ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
+    --task Isaac-CRANE-SpotArm-PickPlace-v0 --num_envs 2048 --headless \
+  2>&1 | tee /root/crane/logs/pick_place_train_v1.log
 "
 
 # Resume from checkpoint
-docker exec -it crane_run32 bash -c "
+docker exec -d crane_run32 bash -c "
   cd /workspace/isaaclab && \
   ./isaaclab.sh -p /root/crane/isaaclab_envs/train.py \
-    --task Isaac-CRANE-SpotArm-Push-v0 \
+    --task Isaac-CRANE-SpotArm-Push-v0 --num_envs 4096 --headless \
     --checkpoint /root/crane/logs/rsl_rl/crane_spot_push/<run>/model_<iter>.pt \
-    --headless
+  2>&1 | tee /root/crane/logs/push_train_resume.log
 "
 ```
 
-Logs are saved to `/root/crane/logs/rsl_rl/<experiment_name>/` inside the container (bind-mounted from `~/crane/logs/`).
+Logs → `~/crane/logs/` (host) = `/root/crane/logs/` (container)
 
 **⚠️ Before first run**: verify the Spot+Arm USD path on Nucleus:
 

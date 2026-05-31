@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=42"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crane-isaaclab-envs"
+version = "0.1.0"
+description = "CRANE task-wise RL environments for Isaac Lab (Spot+Arm Push/PickPlace/CoopPush)"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["isaaclab_envs*"]
